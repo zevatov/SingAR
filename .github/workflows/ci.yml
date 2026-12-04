@@ -84,7 +84,7 @@ jobs:
   test:
     name: Unit Tests (macOS)
     needs: secret-scan   # block tests if a secret is found
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
