@@ -9,7 +9,7 @@
 [![Metal GPU](https://img.shields.io/badge/Metal-GPU%20Accelerated-0078D7?style=for-the-badge&logo=apple)](https://developer.apple.com/metal/)
 [![Tests](https://img.shields.io/badge/Tests-Passing-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v2.3.1-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
+[![Release](https://img.shields.io/badge/Release-v2.4.3-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
 [![Telegram](https://img.shields.io/badge/Telegram-Канал-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+fgfWiMVNgDdlMTYy)
 
 <br/>
@@ -18,7 +18,7 @@
 
 <br/>
 
-[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v230) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
+[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v243) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
 
 </div>
 
@@ -34,17 +34,21 @@ SingAR расшифровывает речь, автоматически нор�
 
 | Движок | Где выполняется | Задержка | Приватность | Рекомендация |
 |---|---|---|---|---|
-| **Whisper Large Turbo** | Metal GPU (Локально) | ~1.2 с | 100% Offline | **Основной выбор:** полная приватность, 0 ключей, работает в самолёте и без сети |
+| **Whisper Turbo Q5** | Metal GPU (Локально) | ~1.0 с | 100% Offline | **Быстрая транскрипция:** 0 ключей, 547 МБ, офлайн, ультра-скорость |
+| **Whisper Large v3 Q5** | Metal GPU (Локально) | ~2.5 с | 100% Offline | **AI-промптинг & Перевод:** экономия до 40% токенов, 0 ключей, офлайн |
 | **Groq Whisper** | Groq LPUs (Облако) | ~500 мс | Cloud | Рекордно быстрая облачная диктовка (< 800 мс) |
 | **Google Gemini 3.5** | Google AI Studio | ~1.0 с | Cloud (Free) | Превосходный контекст, русский сленг и бесплатный тариф |
 | **OpenRouter GPT-4o Audio** | OpenRouter | ~1.5 с | Cloud | Точность расшифровки редких библиотек и сложных аббревиатур |
 
 ---
 
-## ✨ Ключевые возможности v2.3.0
+## ✨ Ключевые возможности v2.4.3
 
-### 1. Whisper Large Turbo на Metal GPU (100% Offline)
-Полная автономность и конфиденциальность: модель на 1.6 ГБ (`ggml-large-v3-turbo-q5_0.bin`) загружается и исполняется локально на нейроядрах и графическом процессоре Apple Silicon (M1/M2/M3/M4) с аппаратным ускорением Metal. Ваши фразы и код никуда не отправляются.
+### 1. Whisper на Metal GPU и AI-промптинг с переводом (100% Offline)
+Полная автономность и конфиденциальность на нейроядрах и графическом процессоре Apple Silicon (M1/M2/M3/M4) с аппаратным ускорением Metal:
+- **Whisper Turbo Q5 (547 МБ)**: мгновенная локальная расшифровка речи (~1.0 с), сверхлегкий размер весов.
+- **Whisper Large v3 Q5 (1.1 ГБ)**: полноценный 32-слойный декодер с поддержкой нативного перевода русской речи в лаконичные англоязычные промпты.
+- **Оптимизация токенов для LLM**: экономит 30–40% токенов на запросе и до 1,500+ токенов на reasoning-рассуждениях (`<think>`) современных моделей (o3-mini, DeepSeek-R1, Claude 3.7). Директива `[Think in English, reply in Russian]` заставляет модель думать на английском, а отвечать на русском!
 
 ### 2. Полная изоляция Whisper (Zero Apple Speech Interference)
 В версии 2.3.0 системный движок Apple Speech полностью изолирован и не запускается в фоне при выборе Whisper или облачных провайдеров (`NoopASREngine`). Реализован строгий принцип **Zero Silent Fallback**: если локальная модель ещё не скачана или произошёл сбой, система мгновенно и честно сообщает об этом в HUD, исключая скрытые подмены на неточный системный ввод.

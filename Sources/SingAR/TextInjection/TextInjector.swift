@@ -9,7 +9,7 @@ final class TextInjector {
     private let pasteboard = NSPasteboard.general
 
     private var pendingRestoreItem: DispatchWorkItem?
-    private var lastInjectedText: String?
+    private var lastInjectedChangeCount: Int?
 
     /// Этап 2: CGEvent-пэйсинг вне главного потока. Все keystroke-стирания идут
     /// через serial `injectionQueue` (фон, userInteractive) — главная только для
@@ -137,10 +137,9 @@ final class TextInjector {
         // Invalidate any previously pending clipboard restore so sessions don't collide
         cancelPendingRestore()
 
-        // If the pasteboard currently holds our own previous insertion, do not
-        // capture it as user clipboard content (prevents endless loop).
-        let currentString = pasteboard.string(forType: .string)
-        let isOurPreviousInjection = (lastInjectedText != nil && currentString == lastInjectedText)
+        // If the pasteboard still holds our own previous injection (by changeCount),
+        // do not capture it as user clipboard content.
+        let isOurPreviousInjection = (lastInjectedChangeCount != nil && pasteboard.changeCount == lastInjectedChangeCount)
 
         let savedItems: [[NSPasteboard.PasteboardType: Data]]
         if isOurPreviousInjection {
@@ -159,8 +158,8 @@ final class TextInjector {
 
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
-        lastInjectedText = text
         let expectedChangeCount = pasteboard.changeCount
+        lastInjectedChangeCount = expectedChangeCount
 
         postPaste()
 

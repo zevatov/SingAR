@@ -90,7 +90,10 @@ extension DictationController {
                 guard let self else { return }
                 let (localAsr, geminiAsr) = (self.localAsr, self.geminiAsr)
                 var provider = "live"
-                var model = self.settings.cloudModel.rawValue
+                var model = Self.recordedModelName(
+                    cloudModel: self.settings.cloudModel,
+                    whisperFlavor: self.settings.whisperModelFlavor
+                )
 
                 // 1. Gather live text from engines
                 async let localFinal = localAsr.finalize()
@@ -115,7 +118,7 @@ extension DictationController {
                 let snapshotTruncated = self.audio.didReachCaptureLimit
 
                 var finalText = self.processed(transcript)
-                AppLogger.shared.log("📝 stopDictation: audioRecorded=\(recordingDurationMs)ms, buffers=\(captured.count), liveText=\(AppLogger.redactedPreview(finalText)), cloudModel=\(self.settings.cloudModel.rawValue), cloudCleanup=\(self.settings.cloudCleanup)")
+                AppLogger.shared.log("📝 stopDictation: audioRecorded=\(recordingDurationMs)ms, buffers=\(captured.count), liveText=\(AppLogger.redactedPreview(finalText)), cloudModel=\(model), cloudCleanup=\(self.settings.cloudCleanup)")
 
                 // 2. High-precision Primary ASR pass (Local Whisper Turbo, Gemini 3.5, OpenRouter, Groq)
                 guard self.sessionGeneration == gen, !Task.isCancelled else { return }
@@ -131,11 +134,16 @@ extension DictationController {
                 // succeeded or was skipped).
                 var polishError: CloudASRError?
                 var captureBudgetTruncatedCommit = false
-                if Self.truncatedSnapshotSkipsCloud(snapshotTruncated: snapshotTruncated) {
+                var captureBudgetAudioClipped = false
+                if Self.shouldSkipCloudForTruncatedSnapshot(snapshotTruncated: snapshotTruncated, liveOrLocalText: finalText) {
                     AppLogger.shared.log("⛔️ stopDictation: snapshot bounded at local capture budget — skipping cloud passes to keep the FULL live text (no truncated replacement)")
                     captureBudgetTruncatedCommit = true
                 } else if self.cloud.available, let audioData = WAVWriter.wavData(from: captured) {
-                    AppLogger.shared.log("🎧 stopDictation: WAV generated OK, size=\(audioData.count) bytes, running \(self.settings.cloudModel.rawValue)...")
+                    if snapshotTruncated {
+                        captureBudgetAudioClipped = true
+                        AppLogger.shared.log("⚠️ stopDictation: snapshot bounded at 10-min capture budget with empty live text — transcribing captured audio buffer")
+                    }
+                    AppLogger.shared.log("🎧 stopDictation: WAV generated OK, size=\(audioData.count) bytes, running \(model)...")
                     let asrStart = Date()
                     let asrOutcome = await self.cloud.cloudTranscribeResult(audio: audioData)
                     if case .success(let transcribed) = asrOutcome {
@@ -189,7 +197,10 @@ extension DictationController {
                             finalText = self.processed(transcribed)
                             provider = self.settings.cloudModel.rawValue
                         }
-                        model = self.settings.cloudModel.rawValue
+                        model = Self.recordedModelName(
+                            cloudModel: self.settings.cloudModel,
+                            whisperFlavor: self.settings.whisperModelFlavor
+                        )
                     } else {
                         if case .failure(let e) = asrOutcome { cloudError = e }
                         let asrFailure = cloudError ?? .emptySpeech
@@ -237,10 +248,20 @@ extension DictationController {
                     }
                 }
 
+                let appendDirective = Self.shouldAppendThinkEnReplyRuDirective(
+                    aiPromptMode: self.settings.aiPromptMode,
+                    cloudModel: self.settings.cloudModel,
+                    whisperFlavor: self.settings.whisperModelFlavor
+                )
+                if !finalText.isEmpty, appendDirective {
+                    finalText = "\(finalText)\n\n[Think in English, reply in Russian]"
+                }
+
                 let textToCommit = finalText
                 let recordedProvider = provider
                 let recordedModel = model
                 let truncationWarning = captureBudgetTruncatedCommit
+                let audioClippedWarning = captureBudgetAudioClipped
                 let finalCloudError = cloudError
                 let finalPolishError = polishError
 
@@ -273,6 +294,7 @@ extension DictationController {
                                         recordedProvider: recordedProvider,
                                         recordedModel: recordedModel,
                                         truncationWarning: truncationWarning,
+                                        audioClippedWarning: audioClippedWarning,
                                         finalCloudError: finalCloudError,
                                         finalPolishError: finalPolishError
                                     )
@@ -287,6 +309,7 @@ extension DictationController {
                         recordedProvider: recordedProvider,
                         recordedModel: recordedModel,
                         truncationWarning: truncationWarning,
+                        audioClippedWarning: audioClippedWarning,
                         finalCloudError: finalCloudError,
                         finalPolishError: finalPolishError
                     )
@@ -309,6 +332,7 @@ extension DictationController {
         recordedProvider: String,
         recordedModel: String,
         truncationWarning: Bool,
+        audioClippedWarning: Bool,
         finalCloudError: CloudASRError?,
         finalPolishError: CloudASRError?
     ) {
@@ -407,10 +431,13 @@ extension DictationController {
             // PRE-DMG-FIX-CAP: honest post-commit warning that the
             // recording was bounded by the local budget; the
             // committed text is the complete live draft.
-            let budgetSurfaced = truncationWarning
-            if budgetSurfaced {
+            let budgetSurfaced = truncationWarning || audioClippedWarning
+            if truncationWarning {
                 self.statusBar.setStatus(.failed)
                 self.indicator.setStatus(.failed, message: "Запись остановлена на лимите — вставлен полный текст")
+            } else if audioClippedWarning {
+                self.statusBar.setStatus(.failed)
+                self.indicator.setStatus(.failed, message: "Запись обрезана на 10 мин — распознана доступная часть")
             } else if polishSurfaced, let pe = finalPolishError {
                 self.statusBar.setStatus(.failed)
                 self.indicator.setStatus(.failed, message: pe.userMessage)

@@ -86,7 +86,7 @@ final class FocusGuardAndClipboardTests: XCTestCase {
     }
 
     func testAppVersionMatchesCurrent() {
-        XCTAssertEqual(AppVersion.current, "2.3.1")
+        XCTAssertEqual(AppVersion.current, "2.4.3")
     }
 
     func testVADInitialSilenceState() {

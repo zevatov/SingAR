@@ -33,6 +33,13 @@ extension DictationController {
             NSLog("[SingAR] startDictation skipped: enabled=\(settings.enabled) isDictating=\(isDictating)")
             return
         }
+        if finalizeTask != nil {
+            AppLogger.shared.log("⏳ startDictation skipped: previous finalization still in progress")
+            onFocusLost?()
+            indicator.setStatus(.recognizing, message: "Завершаю предыдущую запись…")
+            showIndicatorNearStatusBar()
+            return
+        }
 
         isDictating = true
         sessionGeneration &+= 1
@@ -126,17 +133,9 @@ extension DictationController {
         injector.cancelPendingRestore()
         logStage("recording", startedAt: recordingStartedAt)
 
-        // Smart Media Pause: only pause if media is actively playing right now
+        // Smart Media Pause: single-pass probe + pause; arms resume only if an addressable player paused
         if settings.pauseMedia {
-            let gen = sessionGeneration
-            if media.isAnyMediaPlaying() {
-                // Audio was actively playing: record generation and pause
-                pausedMediaGeneration = gen
-                media.pauseBackgroundMedia()
-            } else {
-                // Audio was already paused: do nothing
-                pausedMediaGeneration = nil
-            }
+            pausedMediaGeneration = media.pauseBackgroundMedia() ? sessionGeneration : nil
         }
 
         vad.reset()
@@ -178,54 +177,69 @@ extension DictationController {
             geminiAsr = nil
         }
 
+        let gen = sessionGeneration
         SoundFeedback.start()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.isDictating else { return }
-            // PRE-DMG-FIX-CAP: the recorder's limit flag belongs to the
-            // PREVIOUS session — clear it together with the session snapshot
-            // BEFORE this session starts feeding audio.
-            self.audio.clearCapturedBuffers()
-            // PRE-DMG-FIX-CAP: generation-scoped auto-finalize. Only THIS
-            // session's edge-crossing may stop it; a stale callback arriving
-            // after stop/cancel or during a newer session is ignored. The
-            // callback itself fires on main (recorder guarantees it), so
-            // calling stopDictation() here never touches AVAudioEngine from
-            // the realtime tap thread.
-            let gen = self.sessionGeneration
-            self.audio.onCaptureLimitReached = { [weak self] in
-                guard let self, self.isDictating, self.sessionGeneration == gen else {
-                    AppLogger.shared.log("⏳ capture budget callback dropped: stale or inactive session (gen=\(gen))")
-                    return
-                }
-                AppLogger.shared.log("⏳ capture budget reached (local safety budget) — finalizing with the full live draft, no truncation")
-                self.indicator.setStatus(.recognizing, message: "Достигнут предел записи — финализация")
-                self.stopDictation()
+        if settings.playSoundEffects {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.beginAudioCapture(generation: gen)
             }
-            self.audio.start { [weak self] buffer in
-                guard let self, self.isDictating else { return }
-                self.vad.feed(buffer)
+        } else {
+            beginAudioCapture(generation: gen)
+        }
+    }
 
-                // Этап 2: кормление движков (`feedsEngines`) отделено от показа
-                // подсказок (`showsLiveHints`, проверяется в `handleLivePartial`).
-                if self.feedsEngines {
-                    if let gemini = self.geminiAsr {
-                        gemini.feed(buffer) { [weak self] partial in
-                            guard let self, self.isDictating else { return }
-                            DispatchQueue.main.async {
-                                if !partial.isEmpty {
-                                    self.handleLivePartial(partial)
-                                }
-                            }
-                        }
-                    } else {
-                        self.localAsr.feed(buffer) { [weak self] partial in
-                            guard let self, self.isDictating else { return }
-                            DispatchQueue.main.async {
+    private func beginAudioCapture(generation gen: Int) {
+        guard isDictating, sessionGeneration == gen else { return }
+        audio.clearCapturedBuffers()
+        audio.onCaptureLimitReached = { [weak self] in
+            guard let self, self.isDictating, self.sessionGeneration == gen else {
+                AppLogger.shared.log("⏳ capture budget callback dropped: stale or inactive session (gen=\(gen))")
+                return
+            }
+            AppLogger.shared.log("⏳ capture budget reached (local safety budget) — finalizing session")
+            self.indicator.setStatus(.recognizing, message: "Достигнут предел записи — финализация")
+            self.onFocusLost?()
+            self.stopDictation()
+        }
+        let started = audio.start { [weak self] buffer in
+            guard let self, self.isDictating else { return }
+            self.vad.feed(buffer)
+
+            // Этап 2: кормление движков (`feedsEngines`) отделено от показа
+            // подсказок (`showsLiveHints`, проверяется в `handleLivePartial`).
+            if self.feedsEngines {
+                if let gemini = self.geminiAsr {
+                    gemini.feed(buffer) { [weak self] partial in
+                        guard let self, self.isDictating else { return }
+                        DispatchQueue.main.async {
+                            if !partial.isEmpty {
                                 self.handleLivePartial(partial)
                             }
                         }
                     }
+                } else {
+                    self.localAsr.feed(buffer) { [weak self] partial in
+                        guard let self, self.isDictating else { return }
+                        DispatchQueue.main.async {
+                            self.handleLivePartial(partial)
+                        }
+                    }
                 }
+            }
+        }
+        if !started {
+            isDictating = false
+            stopFocusMonitoring()
+            focusTargetGate.invalidate(generation: gen)
+            cancelGate.cancel()
+            onFocusLost?()
+            resumeMediaIfNeeded()
+            statusBar.setStatus(.failed)
+            indicator.setStatus(.failed, message: "Ошибка микрофона")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, self.sessionGeneration == gen, !self.isDictating else { return }
+                self.indicator.hide()
+                self.statusBar.setStatus(.idle)
             }
         }
     }

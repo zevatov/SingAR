@@ -92,7 +92,9 @@ final class MediaController {
     /// Pauses only the sources that are verified playing right now.
     /// MediaRemote Pause is sent only when Now Playing itself is playing —
     /// CoreAudio / IOKit noise is not an addressable client.
-    func pauseBackgroundMedia() {
+    /// Returns `true` when at least one addressable source was paused.
+    @discardableResult
+    func pauseBackgroundMedia() -> Bool {
         let playingPID = coreAudioRunningOutputPID()
         let snapshot = currentSnapshot(coreAudioPlaying: playingPID != nil)
         let plan = MediaPlaybackRouting.pausePlan(from: snapshot, pausedPID: playingPID)
@@ -104,14 +106,16 @@ final class MediaController {
             resumeEpoch &+= 1
             pausedPlan = plan
         }
-        let detector = playingDetector()
+        let detector = Self.detector(from: snapshot)
         let pidText = plan.pausedPID.map { String($0) } ?? "nil"
-        AppLogger.shared.logPipeline(
-            stage: "media",
-            action: "pause",
-            reason: "detector=\(detector.rawValue) paused_source=\(plan.pausedSource.rawValue) pid=\(pidText)"
-        )
-        guard plan.touchesAnything else { return }
+        if plan.touchesAnything || detector != .none {
+            AppLogger.shared.logPipeline(
+                stage: "media",
+                action: "pause",
+                reason: "detector=\(detector.rawValue) paused_source=\(plan.pausedSource.rawValue) pid=\(pidText)"
+            )
+        }
+        guard plan.touchesAnything else { return false }
 
         if plan.music {
             let sent = runPlayerScript("tell application \"Music\" to pause")
@@ -127,6 +131,16 @@ final class MediaController {
             let sent = sendCommand("kMRMediaRemoteCommandPause")
             logMediaCommand(action: "pause", command: "MediaRemote", sent: sent)
         }
+        return true
+    }
+
+    private static func detector(from snapshot: MediaPlaybackRouting.Snapshot) -> PlaybackDetector {
+        if snapshot.coreAudioPlaying { return .coreAudio }
+        if snapshot.mediaRemotePlaying { return .mediaRemote }
+        if snapshot.musicPlaying { return .music }
+        if snapshot.spotifyPlaying { return .spotify }
+        if snapshot.iokitVideoPlaying { return .iokitVideo }
+        return .none
     }
 
     /// Resumes ONLY the sources stored by the matching pause. A nil plan (this
@@ -365,7 +379,7 @@ final class MediaController {
                 isPlaying = playing
                 sema.signal()
             }
-            _ = sema.wait(timeout: .now() + 0.15) // 150ms timeout
+            _ = sema.wait(timeout: .now() + 0.06) // 60ms timeout
             if isPlaying {
                 return true
             }
@@ -385,7 +399,7 @@ final class MediaController {
                 }
                 sema.signal()
             }
-            _ = sema.wait(timeout: .now() + 0.15)
+            _ = sema.wait(timeout: .now() + 0.06)
             if isRatePositive {
                 return true
             }

@@ -150,22 +150,12 @@ final class VoiceActivityDetector {
         var fireLevel = false
         var fireEndOfSpeech = false
         var logLine: String?
-        var logDiagnostic = false
-        var diagnosticFrames = 0
-        var diagnosticSpeech = 0
-        var diagnosticThreshold: Float = 0
         withLock {
             bufferCount += 1
             let count = bufferCount
             capturedFrameCount += frames
             if rms >= silenceThreshold {
                 speechFrameCount += frames
-            }
-            if count == 1 || count % 20 == 0 {
-                logDiagnostic = true
-                diagnosticFrames = capturedFrameCount
-                diagnosticSpeech = speechFrameCount
-                diagnosticThreshold = silenceThreshold
             }
             let speakingBefore = _isSpeaking
             if rms >= silenceThreshold {
@@ -223,9 +213,6 @@ final class VoiceActivityDetector {
 
         if let logLine {
             NSLog("%@", logLine)
-        }
-        if logDiagnostic {
-            Self.emitDiagnostic(frames: diagnosticFrames, speech: diagnosticSpeech, threshold: diagnosticThreshold)
         }
         // Callbacks outside the lock, on the caller's (tap) thread.
         if fireLevel {

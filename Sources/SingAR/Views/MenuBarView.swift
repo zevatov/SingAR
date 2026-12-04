@@ -187,6 +187,32 @@ struct MenuBarView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
+
+                // AI Prompting Switcher
+                let aiPromptSupported = (settings.cloudModel == .gemini35Transcribe)
+                    || (settings.cloudModel == .localWhisperTurbo && settings.whisperModelFlavor.supportsTranslation)
+                HStack {
+                    Label("AI-промпты", systemImage: "sparkles")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Menu {
+                        ForEach(AIPromptMode.allCases, id: \.self) { mode in
+                            Button(mode.title) { settings.aiPromptMode = mode }
+                        }
+                    } label: {
+                        Text(aiPromptSupported ? settings.aiPromptMode.shortTitle : "Недоступно")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(aiPromptSupported && settings.aiPromptMode != .off ? Color.brandAccent.opacity(0.15) : Color.primary.opacity(0.06))
+                            .foregroundColor(aiPromptSupported && settings.aiPromptMode != .off ? Color.brandAccent : .secondary)
+                            .cornerRadius(5)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!aiPromptSupported)
+                }
             }
             .padding(10)
             .background(Color.brandCard)

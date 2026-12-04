@@ -25,6 +25,7 @@ final class DictationIndicator {
     private var smoothedLevel: CGFloat = 0
     private var lastTargetPoint: NSPoint = .zero
     private var isEmerging = false
+    private var visibilityEpoch = 0
 
     init() {
         let defaultWidth: CGFloat = 180
@@ -211,6 +212,7 @@ final class DictationIndicator {
     func show(near point: NSPoint) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.visibilityEpoch &+= 1
             self.lastTargetPoint = point
             self.showLiquidDroplet()
         }
@@ -220,7 +222,9 @@ final class DictationIndicator {
     func hide() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.hideLiquidDroplet()
+            self.visibilityEpoch &+= 1
+            let epoch = self.visibilityEpoch
+            self.hideLiquidDroplet(epoch: epoch)
         }
     }
 
@@ -294,9 +298,10 @@ final class DictationIndicator {
         })
     }
 
-    private func hideLiquidDroplet() {
+    private func hideLiquidDroplet(epoch: Int) {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if reduceMotion {
+            guard visibilityEpoch == epoch else { return }
             panel.alphaValue = 0
             panel.orderOut(nil)
             return
@@ -318,7 +323,7 @@ final class DictationIndicator {
             blur.layer?.add(animTransform, forKey: "fluidRetract")
             blur.layer?.transform = animTransform.toValue as? CATransform3D ?? CATransform3DIdentity
         }, completionHandler: { [weak self] in
-            guard let self else { return }
+            guard let self, self.visibilityEpoch == epoch else { return }
             self.panel.orderOut(nil)
             self.blur.layer?.transform = CATransform3DIdentity
         })

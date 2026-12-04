@@ -78,17 +78,17 @@ final class HistoryWindow: NSWindowController, NSTableViewDataSource, NSTableVie
         contentView.addSubview(closeButton)
 
         NSLayoutConstraint.activate([
-            headerLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: -16),
+            headerLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
             headerLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             headerLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
 
-            scrollView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: -12),
+            scrollView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 12),
             scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            scrollView.bottomAnchor.constraint(equalTo: closeButton.topAnchor, constant: 12),
+            scrollView.bottomAnchor.constraint(equalTo: closeButton.topAnchor, constant: -12),
 
             closeButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            closeButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: 16),
+            closeButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
             closeButton.widthAnchor.constraint(equalToConstant: 90)
         ])
 

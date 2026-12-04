@@ -47,7 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // React to enable/pause changes
         AppSettings.shared.$enabled
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] enabled in
+                if !enabled {
+                    self?.dictation.cancelDictation()
+                    self?.hotkey.forceReset()
+                }
                 self?.statusBar.renderButton()
             }
             .store(in: &cancellables)

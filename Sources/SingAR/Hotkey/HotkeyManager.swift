@@ -177,6 +177,9 @@ final class HotkeyManager {
         case .toggle:
             if flagSet && !triggerFlagWasSet {
                 triggerFlagWasSet = true
+                if !dictating {
+                    guard settings.enabled else { return }
+                }
                 dictating.toggle()
                 NSLog("[SingAR] trigger press — dictating=\(dictating)")
                 if dictating { onActivate() } else { onDeactivate() }

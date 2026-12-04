@@ -416,6 +416,49 @@ struct SettingsView: View {
                                 .padding(.top, 4)
                             }
                         }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            let aiPromptSupported = (settings.cloudModel == .gemini35Transcribe)
+                                || (settings.cloudModel == .localWhisperTurbo && settings.whisperModelFlavor.supportsTranslation)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text("Режим AI-промптинга:")
+                                            .font(.system(size: 12, weight: .medium))
+                                        Text("Экономия токенов")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(Color.brandGreen.opacity(0.15))
+                                            .foregroundColor(Color.brandGreen)
+                                            .cornerRadius(3)
+                                    }
+                                    Text("Переводит запрос в лаконичный английский для экономии токенов и точности рассуждений.")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Picker("", selection: $settings.aiPromptMode) {
+                                    ForEach(AIPromptMode.allCases, id: \.self) { mode in
+                                        Text(mode.title).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .disabled(!aiPromptSupported)
+                            }
+
+                            if !aiPromptSupported {
+                                Text(settings.cloudModel == .localWhisperTurbo
+                                     ? "ℹ️ Для автоперевода выберите модель Whisper Large v3 Q5 в секции движка выше."
+                                     : "ℹ️ Режим автоперевода доступен для Whisper Large v3 Q5 или Google Gemini 3.5.")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(Color.brandAmber)
+                                    .padding(.top, 2)
+                            }
+                        }
                     }
                     .padding(14)
                     .background(Color.brandCard)
@@ -562,61 +605,131 @@ struct SettingsView: View {
     // MARK: - Local Whisper Sub-Card
 
     private var localWhisperConfigView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Модель Whisper Large Turbo")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("1.6 ГБ • Локальный запуск на Apple Metal GPU (M1/M2/M3/M4)")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Локальные нейросети Whisper (Apple Metal GPU • 100% Offline)")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
 
-                switch modelManager.status {
-                case .installed:
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(Color.brandGreen)
-                        Text("Готова к работе")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color.brandGreen)
-                    }
-                case .downloading(let progress):
-                    Text("\(Int(progress * 100))%")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(Color.brandAccent)
-                case .error:
-                    Text("Ошибка загрузки")
-                        .font(.system(size: 11))
-                        .foregroundColor(.red)
-                case .notDownloaded:
-                    Text("Не загружена")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            switch modelManager.status {
-            case .downloading(let progress):
-                ProgressView(value: progress)
-                    .progressViewStyle(.linear)
-            case .notDownloaded, .error:
-                Button(action: {
-                    modelManager.startDownload()
-                }) {
-                    HStack {
-                        Image(systemName: "arrow.down.circle")
-                        Text("Скачать модель (1.6 ГБ)")
-                    }
-                    .font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            case .installed:
-                EmptyView()
+            ForEach(WhisperModelFlavor.allCases, id: \.self) { flavor in
+                whisperFlavorCard(flavor: flavor)
             }
         }
+    }
+
+    @ViewBuilder
+    private func whisperFlavorCard(flavor: WhisperModelFlavor) -> some View {
+        let isSelected = settings.whisperModelFlavor == flavor
+        let flavorStatus = modelManager.status(for: flavor)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center) {
+                Button {
+                    settings.whisperModelFlavor = flavor
+                    modelManager.refreshStatus()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                            .foregroundColor(isSelected ? Color.brandAccent : .secondary)
+                            .font(.system(size: 13))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(flavor.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.primary)
+
+                                Text(flavor.badgeText)
+                                    .font(.system(size: 9, weight: .medium))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(flavor.supportsTranslation ? Color.brandAccent.opacity(0.15) : Color.primary.opacity(0.06))
+                                    .foregroundColor(flavor.supportsTranslation ? Color.brandAccent : .secondary)
+                                    .cornerRadius(4)
+                            }
+
+                            Text(flavor.subtitle)
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                switch flavorStatus {
+                case .installed:
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(Color.brandGreen)
+                            Text("Готова")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(Color.brandGreen)
+                        }
+                        Button {
+                            modelManager.deleteModel(flavor: flavor)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Удалить модель с диска")
+                    }
+                case .downloading(let progress):
+                    HStack(spacing: 6) {
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(Color.brandAccent)
+                        Button("Отмена") {
+                            modelManager.cancelDownload()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                case .error(let msg):
+                    HStack(spacing: 6) {
+                        Text(msg)
+                            .font(.system(size: 10))
+                            .foregroundColor(.red)
+                            .lineLimit(1)
+                        Button("Повторить") {
+                            modelManager.startDownload(flavor: flavor)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(modelManager.downloadingFlavor != nil)
+                    }
+                case .notDownloaded:
+                    Button {
+                        modelManager.startDownload(flavor: flavor)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.down.circle")
+                            Text(modelManager.canResumeDownload(for: flavor) ? "Продолжить" : "Скачать (\(flavor.sizeFormatted))")
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(modelManager.downloadingFlavor != nil)
+                }
+            }
+
+            if case .downloading(let progress) = flavorStatus {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(8)
+        .background(isSelected ? Color.brandAccent.opacity(0.06) : Color.primary.opacity(0.02))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(isSelected ? Color.brandAccent.opacity(0.3) : Color.brandBorder, lineWidth: 1)
+        )
     }
 
     // MARK: - Cloud API Key Sub-Card

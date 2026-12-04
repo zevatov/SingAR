@@ -30,6 +30,42 @@ extension DictationController {
         snapshotTruncated
     }
 
+    /// Only skip cloud/Whisper on a capped snapshot when we actually have a
+    /// non-empty live draft to preserve; when live text is empty (Whisper /
+    /// livePartials=false), skipping ASR would discard the entire 10-min audio.
+    nonisolated static func shouldSkipCloudForTruncatedSnapshot(
+        snapshotTruncated: Bool,
+        liveOrLocalText: String
+    ) -> Bool {
+        snapshotTruncated && !liveOrLocalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Appends `[Think in English, reply in Russian]` only when the active
+    /// engine actually translated the utterance to English.
+    nonisolated static func shouldAppendThinkEnReplyRuDirective(
+        aiPromptMode: AIPromptMode,
+        cloudModel: CloudModel,
+        whisperFlavor: WhisperModelFlavor
+    ) -> Bool {
+        guard aiPromptMode == .thinkEnReplyRu else { return false }
+        switch cloudModel {
+        case .gemini35Transcribe:
+            return true
+        case .localWhisperTurbo:
+            return whisperFlavor.supportsTranslation
+        case .gpt4oTranscribe, .groqWhisper, .localOnly:
+            return false
+        }
+    }
+
+    /// Distinguishes Whisper Turbo vs Large v3 Q5 in logs and history.
+    nonisolated static func recordedModelName(
+        cloudModel: CloudModel,
+        whisperFlavor: WhisperModelFlavor
+    ) -> String {
+        cloudModel == .localWhisperTurbo ? "local/\(whisperFlavor.rawValue)" : cloudModel.rawValue
+    }
+
     /// Этап 2: pure-seam разделения флага кормления движков и отображения
     /// подсказок. Сегодня оба следуют `livePartials` (паритет поведения);
     /// раздельные входы — для будущих гашений без остановки движков.

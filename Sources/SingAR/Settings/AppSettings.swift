@@ -79,6 +79,95 @@ enum LiveDraftDisplayMode: String, CaseIterable, MenuTitled {
     }
 }
 
+/// Available local Whisper models for offline transcription and translation.
+enum WhisperModelFlavor: String, CaseIterable, MenuTitled, Identifiable {
+    case turbo      = "large-v3-turbo"
+    case largeV3Q5  = "large-v3-q5_0"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .turbo:     return "Whisper Turbo Q5 (547 МБ)"
+        case .largeV3Q5: return "Whisper Large v3 Q5 (1.1 ГБ)"
+        }
+    }
+
+    var fileName: String {
+        switch self {
+        case .turbo:     return "ggml-large-v3-turbo-q5_0.bin"
+        case .largeV3Q5: return "ggml-large-v3-q5_0.bin"
+        }
+    }
+
+    var downloadURL: URL {
+        switch self {
+        case .turbo:
+            return URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin")!
+        case .largeV3Q5:
+            return URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin")!
+        }
+    }
+
+    var expectedSHA256: String? {
+        switch self {
+        case .turbo:     return "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+        case .largeV3Q5: return "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .turbo:     return "Ультра-скорость (~1.0 с). Только транскрипция"
+        case .largeV3Q5: return "AI-промптинг и перевод (~2.5 с). Высшая точность"
+        }
+    }
+
+    var supportsTranslation: Bool {
+        switch self {
+        case .turbo:     return false
+        case .largeV3Q5: return true
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .turbo:     return "Быстрая"
+        case .largeV3Q5: return "Перевод"
+        }
+    }
+
+    var sizeFormatted: String {
+        switch self {
+        case .turbo:     return "547 МБ"
+        case .largeV3Q5: return "1.1 ГБ"
+        }
+    }
+}
+
+/// Token optimization & prompt engineering modes.
+enum AIPromptMode: String, CaseIterable, MenuTitled {
+    case off            = "off"
+    case thinkEnReplyRu = "think_en_reply_ru"
+    case fullEn         = "full_en"
+
+    var title: String {
+        switch self {
+        case .off:            return "Выключен (обычная диктовка)"
+        case .thinkEnReplyRu: return "Рассуждения EN → Ответ RU (рекоменд.)"
+        case .fullEn:         return "Всё на английском (Full EN)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .off:            return "Выкл"
+        case .thinkEnReplyRu: return "EN → RU"
+        case .fullEn:         return "Full EN"
+        }
+    }
+}
+
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
@@ -100,6 +189,8 @@ final class AppSettings: ObservableObject {
         static let launchAtLogin   = "launchAtLogin"
         static let stopOnFocusLoss = "stopOnFocusLoss"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let whisperModelFlavor = "whisperModelFlavor"
+        static let aiPromptMode       = "aiPromptMode"
     }
 
     // MARK: Bool toggles
@@ -152,6 +243,12 @@ final class AppSettings: ObservableObject {
     @Published var liveDraftMode: LiveDraftDisplayMode {
         didSet { defaults.set(liveDraftMode.rawValue, forKey: Key.liveDraftMode) }
     }
+    @Published var whisperModelFlavor: WhisperModelFlavor {
+        didSet { defaults.set(whisperModelFlavor.rawValue, forKey: Key.whisperModelFlavor) }
+    }
+    @Published var aiPromptMode: AIPromptMode {
+        didSet { defaults.set(aiPromptMode.rawValue, forKey: Key.aiPromptMode) }
+    }
 
     private init() {
         defaults.register(defaults: [
@@ -170,6 +267,8 @@ final class AppSettings: ObservableObject {
             Key.launchAtLogin:   false,
             Key.stopOnFocusLoss: true,
             Key.hasCompletedOnboarding: false,
+            Key.whisperModelFlavor: WhisperModelFlavor.turbo.rawValue,
+            Key.aiPromptMode:       AIPromptMode.off.rawValue,
         ])
 
         self.enabled = defaults.bool(forKey: Key.enabled)
@@ -188,6 +287,8 @@ final class AppSettings: ObservableObject {
         self.cloudModel = CloudModel(rawValue: defaults.string(forKey: Key.cloudModel) ?? "") ?? .gemini35Transcribe
         self.language = ASRLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .auto
         self.liveDraftMode = LiveDraftDisplayMode(rawValue: defaults.string(forKey: Key.liveDraftMode) ?? "") ?? .hudOnly
+        self.whisperModelFlavor = WhisperModelFlavor(rawValue: defaults.string(forKey: Key.whisperModelFlavor) ?? "") ?? .turbo
+        self.aiPromptMode = AIPromptMode(rawValue: defaults.string(forKey: Key.aiPromptMode) ?? "") ?? .off
     }
 
 }

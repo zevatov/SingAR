@@ -29,12 +29,13 @@ final class AudioRecorder {
         engine.inputNode.removeTap(onBus: 0)
     }
 
-    func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) {
-        guard !isRunning else { return }
+    @discardableResult
+    func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) -> Bool {
+        guard !isRunning else { return true }
         // Этап 2: fail-closed без force-unwrap вместо краша на битой подсистеме.
         guard let targetFormat else {
-            NSLog("[SingAR] AudioRecorder.start refused: targetFormat nil (audio subsystem)")
-            return
+            AppLogger.shared.log("❌ AudioRecorder.start refused: targetFormat nil (audio subsystem)")
+            return false
         }
         // Reset captured audio for the cloud pass: without this, buffers from
         // every previous dictation accumulate across sessions, so the cloud
@@ -61,16 +62,18 @@ final class AudioRecorder {
             try engine.start()
             isRunning = true
             NSLog("[SingAR] 🎤 AVAudioEngine started — capturing mic")
+            return true
         } catch {
             // Этап 2: ветка ошибки старта снимает tap и чистит колбэк —
             // иначе tap висит без running-движка и льёт в resample/onBuffer.
-            NSLog("[SingAR] AVAudioEngine start failed: \(error)")
+            AppLogger.shared.log("❌ AVAudioEngine start failed: \(AppLogger.sanitizedError(error))")
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             isRunning = false
             self.onBuffer = nil
             onCaptureLimitReached = nil
             converter = nil
+            return false
         }
     }
 

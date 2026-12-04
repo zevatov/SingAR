@@ -5,35 +5,55 @@ final class AppLogger {
     static let shared = AppLogger()
 
     // Privacy-safe rotation: keep the active log small and expire old files.
-    private static let maxLogBytes: UInt64 = 1_000_000 // 1 MB
+    private static let defaultMaxLogBytes: UInt64 = 1_000_000 // 1 MB
     private static let maxArchivedFiles = 1 // active + 1 archived = max 2 files
     private static let logTTLSeconds: TimeInterval = 7 * 24 * 3600 // 7 days
 
     private let logFile: URL
-    private let fileHandle: FileHandle?
+    private let maxLogBytes: UInt64
+    private var fileHandle: FileHandle?
     private let queue = DispatchQueue(label: "com.singar.logger", qos: .utility)
     private let dateFormatter: DateFormatter
 
+    static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
     static var logFileURL: URL {
+        if isRunningTests {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SingAR-Tests", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("singar-test.log")
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("SingAR", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("singar.log")
     }
 
-    private init() {
-        self.logFile = Self.logFileURL
-        if !FileManager.default.fileExists(atPath: logFile.path) {
-            FileManager.default.createFile(atPath: logFile.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    private convenience init() {
+        self.init(logFileURL: Self.logFileURL, logStartup: true)
+    }
+
+    /// Internal initializer allowing isolated unit tests on temporary log files.
+    init(logFileURL: URL, logStartup: Bool = false, maxLogBytes: UInt64 = AppLogger.defaultMaxLogBytes) {
+        self.logFile = logFileURL
+        self.maxLogBytes = maxLogBytes
+        try? FileManager.default.createDirectory(at: logFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logFileURL.path) {
+            FileManager.default.createFile(atPath: logFileURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
-        Self.enforceOwnerOnlyPermissions(at: logFile)
-        self.fileHandle = try? FileHandle(forWritingTo: logFile)
-        self.fileHandle?.seekToEndOfFile()
+        Self.enforceOwnerOnlyPermissions(at: logFileURL)
+        self.fileHandle = try? FileHandle(forWritingTo: logFileURL)
+        _ = try? self.fileHandle?.seekToEnd()
 
         self.dateFormatter = DateFormatter()
         self.dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
 
-        log("🚀 SingAR initialized v\(AppVersion.current)")
+        if logStartup {
+            log("🚀 SingAR initialized v\(AppVersion.current)")
+        }
     }
 
     /// Этап 1: права только владельца (0600) для лог-файла. Best-effort, без throw.
@@ -81,15 +101,33 @@ final class AppLogger {
     func log(_ message: String) {
         // Этап 1: санитизация обязательна до NSLog и до записи в файл.
         let safe = Self.sanitize(message)
-        let timestamp = dateFormatter.string(from: Date())
-        let line = "[\(timestamp)] \(safe)\n"
+        let now = Date()
         NSLog("[SingAR] %@", safe)
 
         queue.async { [weak self] in
-            guard let self, let data = line.data(using: .utf8) else { return }
+            guard let self else { return }
+            let timestamp = self.dateFormatter.string(from: now)
+            let line = "[\(timestamp)] \(safe)\n"
+            guard let data = line.data(using: .utf8) else { return }
             self.rotateIfNeeded()
-            self.fileHandle?.write(data)
+            if self.fileHandle == nil {
+                self.fileHandle = try? FileHandle(forWritingTo: self.logFile)
+                _ = try? self.fileHandle?.seekToEnd()
+            }
+            do {
+                try self.fileHandle?.write(contentsOf: data)
+            } catch {
+                // Reopen once on stale descriptor instead of crashing.
+                try? self.fileHandle?.close()
+                self.fileHandle = try? FileHandle(forWritingTo: self.logFile)
+                _ = try? self.fileHandle?.seekToEnd()
+                try? self.fileHandle?.write(contentsOf: data)
+            }
         }
+    }
+
+    func flushForTesting() {
+        queue.sync {}
     }
 
     /// Privacy-safe preview: never log full user text; expose length + short hash only.
@@ -121,19 +159,22 @@ final class AppLogger {
     private func rotateIfNeeded() {
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: logFile.path),
-              let size = attrs[.size] as? UInt64, size >= Self.maxLogBytes else {
+              let size = attrs[.size] as? UInt64, size >= maxLogBytes else {
             purgeExpiredArchives()
             return
         }
 
         // Close current handle, archive, reopen fresh.
-        fileHandle?.closeFile()
+        try? fileHandle?.close()
+        fileHandle = nil
         let archivedURL = logFile.deletingLastPathComponent()
-            .appendingPathComponent("singar.log.1")
+            .appendingPathComponent(logFile.lastPathComponent + ".1")
         try? fm.removeItem(at: archivedURL)
         try? fm.moveItem(at: logFile, to: archivedURL)
         FileManager.default.createFile(atPath: logFile.path, contents: nil, attributes: [.posixPermissions: 0o600])
         Self.enforceOwnerOnlyPermissions(at: logFile)
+        fileHandle = try? FileHandle(forWritingTo: logFile)
+        _ = try? fileHandle?.seekToEnd()
         purgeExpiredArchives()
     }
 
@@ -141,7 +182,7 @@ final class AppLogger {
     private func purgeExpiredArchives() {
         let fm = FileManager.default
         let dir = logFile.deletingLastPathComponent()
-        let prefix = logFile.deletingPathExtension().lastPathComponent + ".log."
+        let prefix = logFile.lastPathComponent + "."
 
         guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
         let archives = entries

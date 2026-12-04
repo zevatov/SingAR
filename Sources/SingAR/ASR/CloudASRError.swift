@@ -23,6 +23,8 @@ enum CloudASRError: Error, Equatable {
     case missingKey
     /// Whisper model file not found on disk.
     case missingModel
+    /// Local whisper-cli binary not found in bundle or Homebrew paths.
+    case missingBinary
 
     /// Short user-facing message sized for the 180pt status capsule.
     var userMessage: String {
@@ -36,6 +38,7 @@ enum CloudASRError: Error, Equatable {
         case .emptySpeech:         return "Речь не распознана"
         case .missingKey:          return "Ключ не задан"
         case .missingModel:        return "Модель не загружена"
+        case .missingBinary:       return "Не найден whisper-cli"
         }
     }
 
@@ -43,7 +46,7 @@ enum CloudASRError: Error, Equatable {
     /// everything else keeps the generic `.failed` state (behavior parity).
     var showsDedicatedMessage: Bool {
         switch self {
-        case .invalidKey, .rateLimited, .network, .missingModel: return true
+        case .invalidKey, .rateLimited, .network, .missingModel, .missingBinary: return true
         default: return false
         }
     }
@@ -60,6 +63,7 @@ enum CloudASRError: Error, Equatable {
         case .emptySpeech: return "empty_speech"
         case .missingKey: return "missing_key"
         case .missingModel: return "missing_model"
+        case .missingBinary: return "binary_missing"
         }
     }
 
@@ -75,6 +79,7 @@ enum CloudASRError: Error, Equatable {
         case .emptySpeech: return "empty_result"
         case .missingKey: return "api_key_missing"
         case .missingModel: return "model_not_installed"
+        case .missingBinary: return "whisper_cli_not_found"
         }
     }
 }

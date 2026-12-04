@@ -294,9 +294,7 @@ final class CloudASR {
             guard ModelDownloadManager.shared.isModelInstalled else {
                 return .failure(.missingModel)
             }
-            let text = await transcribeWithLocalWhisper(audio: audio)
-            if let text, !text.isEmpty { return .success(text) }
-            return .failure(.emptySpeech)
+            return await transcribeWithLocalWhisperTyped(audio: audio)
         case .gemini35Transcribe:
             return await transcribeWithGoogleGeminiTyped(audio: audio)
         case .gpt4oTranscribe:
@@ -353,14 +351,21 @@ final class CloudASR {
         guard !text.isEmpty else { return .failure(.emptySpeech) }
         guard let apiKey = SecretStore.trimmedKey(SecretStore.Account.googleApiKey) else { return .failure(.missingKey) }
 
+        let shouldTranslate = settings.aiPromptMode != .off
+            && (settings.cloudModel == .gemini35Transcribe
+                || (settings.cloudModel == .localWhisperTurbo && settings.whisperModelFlavor.supportsTranslation))
         let languageRule: String
-        switch settings.language {
-        case .auto:
-            languageRule = "Format Russian in Cyrillic and English in Latin for tech words and code. Do NOT translate Russian sentences to English."
-        case .ru:
-            languageRule = "Format primarily in Russian Cyrillic, keeping code/tech terms and commands in English. Do NOT translate Russian to English."
-        case .en:
-            languageRule = "Format in English."
+        if shouldTranslate {
+            languageRule = "Format in English, preserving technical code, CLI commands, identifiers, and any prompt instructions."
+        } else {
+            switch settings.language {
+            case .auto:
+                languageRule = "Format Russian in Cyrillic and English in Latin for tech words and code. Do NOT translate Russian sentences to English."
+            case .ru:
+                languageRule = "Format primarily in Russian Cyrillic, keeping code/tech terms and commands in English. Do NOT translate Russian to English."
+            case .en:
+                languageRule = "Format in English."
+            }
         }
 
         let promptText = """
@@ -388,7 +393,10 @@ final class CloudASR {
             ],
             "generationConfig": [
                 "temperature": 0.0,
-                "maxOutputTokens": 1024
+                "maxOutputTokens": 4096,
+                "thinkingConfig": [
+                    "thinkingLevel": "minimal"
+                ]
             ]
         ]
 
@@ -438,19 +446,40 @@ final class CloudASR {
                     }
                     return await polishRequest(req, allowRetry: false)
                 }
+                let apiStatus = Self.extractGeminiErrorStatus(from: data)
+                let reason = apiStatus.map { "\(typed.logReason) api_status=\($0)" } ?? typed.logReason
                 AppLogger.shared.logPipeline(
                     stage: "polish",
                     code: typed.logCode,
                     action: "http_error",
-                    reason: typed.logReason
+                    reason: reason
                 )
                 return .failure(typed)
             }
 
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let candidates = json["candidates"] as? [[String: Any]],
-                  let firstCandidate = candidates.first,
-                  let content = firstCandidate["content"] as? [String: Any],
+                  let firstCandidate = candidates.first else {
+                AppLogger.shared.logPipeline(
+                    stage: "polish",
+                    code: "empty_speech",
+                    action: "request_failed",
+                    reason: "response_unusable"
+                )
+                return .failure(.emptySpeech)
+            }
+
+            if let finishReason = firstCandidate["finishReason"] as? String, finishReason == "MAX_TOKENS" {
+                AppLogger.shared.logPipeline(
+                    stage: "polish",
+                    code: "empty_speech",
+                    action: "request_failed",
+                    reason: "finish_reason_max_tokens"
+                )
+                return .failure(.emptySpeech)
+            }
+
+            guard let content = firstCandidate["content"] as? [String: Any],
                   let parts = content["parts"] as? [[String: Any]],
                   let firstPart = parts.first,
                   let polishedText = firstPart["text"] as? String else {
@@ -495,6 +524,15 @@ final class CloudASR {
         }
     }
 
+    static func extractGeminiErrorStatus(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let err = json["error"] as? [String: Any] else { return nil }
+        if let status = err["status"] as? String, !status.isEmpty {
+            return status.replacingOccurrences(of: " ", with: "_")
+        }
+        return nil
+    }
+
     /// One extra send, and only while `allowRetry` is still true.
     /// Transport failures (timeout, dropped connection) and HTTP 503 qualify.
     /// 401, 429 and every other HTTP status do not. The repeat calls back with
@@ -519,6 +557,13 @@ final class CloudASR {
     private static let whisperProcessTimeout: TimeInterval = 120
 
     private func transcribeWithLocalWhisper(audio: Data) async -> String? {
+        if case .success(let text) = await transcribeWithLocalWhisperTyped(audio: audio) {
+            return text
+        }
+        return nil
+    }
+
+    private func transcribeWithLocalWhisperTyped(audio: Data) async -> Result<String, CloudASRError> {
         guard let modelPath = ModelDownloadManager.shared.activeModelPath else {
             AppLogger.shared.logPipeline(
                 stage: "whisper",
@@ -526,24 +571,26 @@ final class CloudASR {
                 action: "model_failed",
                 reason: "model_path_nil"
             )
-            return nil
+            return .failure(.missingModel)
         }
 
-        // Find whisper-cli executable
+        // Find whisper-cli executable (bundled self-contained path first, then Homebrew)
+        let resourceURL = Bundle.main.resourceURL
         let possibleBins = [
-            Bundle.main.resourceURL?.appendingPathComponent("whisper-cli").path,
+            resourceURL?.appendingPathComponent("whisper/whisper-cli").path,
+            resourceURL?.appendingPathComponent("whisper-cli").path,
             "/opt/homebrew/bin/whisper-cli",
             "/usr/local/bin/whisper-cli"
         ].compactMap { $0 }
 
-        guard let whisperBin = possibleBins.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+        guard let whisperBin = possibleBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             AppLogger.shared.logPipeline(
                 stage: "whisper",
                 code: "binary_missing",
                 action: "model_failed",
                 reason: "whisper_cli_not_found"
             )
-            return nil
+            return .failure(.missingBinary)
         }
 
         let tmpWav = FileManager.default.temporaryDirectory.appendingPathComponent("singar-whisper-\(UUID().uuidString).wav")
@@ -556,16 +603,24 @@ final class CloudASR {
                 action: "model_failed",
                 reason: AppLogger.sanitizedError(error)
             )
-            return nil
+            return .failure(.emptySpeech)
         }
         defer { try? FileManager.default.removeItem(at: tmpWav) }
 
         let lang = settings.language == .en ? "en" : "ru"
         let codingPrompt = "npm run build, Sidebar.tsx, handleClick, git status --short, docker compose up -d, .env, origin main, cargo, npx, API, JSON, URL, camelCase, snake_case, TypeScript, React, Python, commit, deploy"
 
+        let shouldTranslate = (settings.aiPromptMode != .off) && (settings.whisperModelFlavor.supportsTranslation)
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: whisperBin)
-        process.arguments = [
+        let binDir = URL(fileURLWithPath: whisperBin).deletingLastPathComponent()
+        if let resourceURL, binDir.path.hasPrefix(resourceURL.path) {
+            var env = ProcessInfo.processInfo.environment
+            env["GGML_BACKEND_PATH"] = binDir.path
+            process.environment = env
+        }
+        var args = [
             "-m", modelPath,
             "-f", tmpWav.path,
             "-l", lang,
@@ -575,6 +630,10 @@ final class CloudASR {
             "-nth", "0.65",
             "--prompt", codingPrompt
         ]
+        if shouldTranslate {
+            args.append("-tr")
+        }
+        process.arguments = args
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -590,7 +649,7 @@ final class CloudASR {
                 action: "model_failed",
                 reason: AppLogger.sanitizedError(error)
             )
-            return nil
+            return .failure(.missingBinary)
         }
 
         // Drain stdout/stderr concurrently: without this a chatty child can
@@ -639,7 +698,7 @@ final class CloudASR {
                     _ = kill(process.processIdentifier, SIGKILL)
                 }
             }
-            return nil
+            return .failure(cancelled ? .cancelled : .timeout)
         }
 
         // Normal completion: isRunning == false already, this returns at once.
@@ -655,7 +714,7 @@ final class CloudASR {
                 action: "model_failed",
                 reason: "stderr_len=\(stderrText.count) elapsed_ms=\(elapsed)"
             )
-            return nil
+            return .failure(.emptySpeech)
         }
 
         let outData = await stdoutTask.value
@@ -684,10 +743,10 @@ final class CloudASR {
                     action: "empty_result",
                     reason: "normalized_empty raw_len=\(rawResult.count) elapsed_ms=\(elapsed)"
                 )
-                return nil
+                return .failure(.emptySpeech)
             }
             AppLogger.shared.log("✅ localWhisper: ok (\(elapsed)ms, rawLen=\(rawResult.count), outLen=\(normalized.count))")
-            return normalized
+            return .success(normalized)
         }
         AppLogger.shared.logPipeline(
             stage: "whisper",
@@ -695,7 +754,7 @@ final class CloudASR {
             action: "empty_result",
             reason: "elapsed_ms=\(elapsed)"
         )
-        return nil
+        return .failure(.emptySpeech)
     }
 
     // MARK: Google Gemini 3.5 Transcribe API
@@ -726,13 +785,17 @@ final class CloudASR {
         NSLog("[SingAR] 🎤 cloudTranscribe: audio size = %d bytes (%.1f KB base64)", audio.count, Double(audio.count) * 4.0 / 3.0 / 1024.0)
 
         let languageRule: String
-        switch settings.language {
-        case .auto:
-            languageRule = "Match the spoken language (Russian in Cyrillic, English in Latin, or mixed tech terminology). Do NOT translate Russian to English."
-        case .ru:
-            languageRule = "Transcribe in Russian (Cyrillic), preserving code/tech terms in English. Do NOT translate Russian to English."
-        case .en:
-            languageRule = "Transcribe in English."
+        if settings.aiPromptMode != .off {
+            languageRule = "Transcribe and translate into concise English, preserving technical code, CLI commands, identifiers, and prompt instructions."
+        } else {
+            switch settings.language {
+            case .auto:
+                languageRule = "Match the spoken language (Russian in Cyrillic, English in Latin, or mixed tech terminology). Do NOT translate Russian to English."
+            case .ru:
+                languageRule = "Transcribe in Russian (Cyrillic), preserving code/tech terms in English. Do NOT translate Russian to English."
+            case .en:
+                languageRule = "Transcribe in English."
+            }
         }
 
         // System prompt for code-aware dictation & punctuation

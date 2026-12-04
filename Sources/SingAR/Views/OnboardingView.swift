@@ -104,7 +104,7 @@ struct OnboardingView: View {
 
                 Picker("", selection: $selectedMode) {
                     Text("☁️ Легкое облако (0 МБ)").tag(OnboardingMode.cloud)
-                    Text("🚀 Локально Metal (~1.5 ГБ)").tag(OnboardingMode.local)
+                    Text("🚀 Локально Metal (\(settings.whisperModelFlavor.sizeFormatted))").tag(OnboardingMode.local)
                 }
                 .pickerStyle(.segmented)
 
@@ -132,10 +132,12 @@ struct OnboardingView: View {
                     }
                     .padding(.top, 2)
                 } else {
+                    let selectedFlavor = settings.whisperModelFlavor
+                    let flavorStatus = modelManager.status(for: selectedFlavor)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Whisper Large v3 Turbo")
+                                Text(selectedFlavor.title)
                                     .font(.system(size: 11, weight: .semibold))
                                 Text("100% офлайн, ускорение Metal на Apple Silicon, 0 ключей.")
                                     .font(.system(size: 9))
@@ -143,7 +145,8 @@ struct OnboardingView: View {
                             }
                             Spacer()
 
-                            if modelManager.isModelInstalled {
+                            switch flavorStatus {
+                            case .installed:
                                 HStack(spacing: 4) {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundColor(Color.brandGreen)
@@ -151,14 +154,14 @@ struct OnboardingView: View {
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundColor(Color.brandGreen)
                                 }
-                            } else if case .downloading = modelManager.status {
+                            case .downloading:
                                 Button("Отмена") {
                                     modelManager.cancelDownload()
                                 }
                                 .controlSize(.small)
-                            } else {
-                                Button("Скачать (~1.5 ГБ)") {
-                                    modelManager.startDownload()
+                            case .error, .notDownloaded:
+                                Button("Скачать (\(selectedFlavor.sizeFormatted))") {
+                                    modelManager.startDownload(flavor: selectedFlavor)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(Color.brandAccent)
@@ -166,7 +169,7 @@ struct OnboardingView: View {
                             }
                         }
 
-                        if case .downloading(let progress) = modelManager.status {
+                        if case .downloading(let progress) = flavorStatus {
                             VStack(alignment: .leading, spacing: 2) {
                                 ProgressView(value: progress)
                                 Text("Скачивание модели: \(Int(progress * 100))%")
@@ -174,6 +177,10 @@ struct OnboardingView: View {
                                     .foregroundColor(.secondary)
                             }
                             .padding(.top, 2)
+                        } else if case .error(let msg) = flavorStatus {
+                            Text(msg)
+                                .font(.system(size: 9))
+                                .foregroundColor(.red)
                         }
                     }
                     .padding(.top, 2)
@@ -190,7 +197,7 @@ struct OnboardingView: View {
             // Done Button
             Button(action: {
                 settings.hasCompletedOnboarding = true
-                if selectedMode == .local && modelManager.isModelInstalled {
+                if selectedMode == .local {
                     settings.cloudModel = .localWhisperTurbo
                 } else {
                     settings.cloudModel = .gemini35Transcribe

@@ -119,6 +119,69 @@ if [ -f "$ROOT/scripts/dmg_assets/icon.icns" ]; then
     cp "$ROOT/scripts/dmg_assets/icon.icns" "$APP_PATH/Contents/Resources/AppIcon.icns"
 fi
 
+# --- Optional self-contained whisper-cli + dylibs bundling (Apple Silicon / Homebrew) ---
+WHISPER_CLI_SRC=""
+if [ -x "/opt/homebrew/bin/whisper-cli" ]; then
+    WHISPER_CLI_SRC="/opt/homebrew/bin/whisper-cli"
+elif [ -x "/usr/local/bin/whisper-cli" ]; then
+    WHISPER_CLI_SRC="/usr/local/bin/whisper-cli"
+fi
+
+if [ -n "$WHISPER_CLI_SRC" ]; then
+    WHISPER_DST="$APP_PATH/Contents/Resources/whisper"
+    mkdir -p "$WHISPER_DST"
+    echo "==> Bundling self-contained whisper-cli from $WHISPER_CLI_SRC..."
+    cp -L "$WHISPER_CLI_SRC" "$WHISPER_DST/whisper-cli"
+    chmod 755 "$WHISPER_DST/whisper-cli"
+
+    # Copy required shared libraries and ggml backend plugins
+    for lib in \
+        /opt/homebrew/opt/whisper-cpp/lib/libwhisper.1.dylib \
+        /opt/homebrew/opt/ggml/lib/libggml.1.dylib \
+        /opt/homebrew/opt/ggml/lib/libggml-base.1.dylib \
+        /opt/homebrew/opt/libomp/lib/libomp.dylib \
+        /usr/local/opt/whisper-cpp/lib/libwhisper.1.dylib \
+        /usr/local/opt/ggml/lib/libggml.1.dylib \
+        /usr/local/opt/ggml/lib/libggml-base.1.dylib \
+        /usr/local/opt/libomp/lib/libomp.dylib; do
+        if [ -f "$lib" ]; then
+            cp -L "$lib" "$WHISPER_DST/$(basename "$lib")"
+            chmod 755 "$WHISPER_DST/$(basename "$lib")"
+        fi
+    done
+
+    for plugin_dir in /opt/homebrew/opt/ggml/libexec /usr/local/opt/ggml/libexec; do
+        if [ -d "$plugin_dir" ]; then
+            for so in "$plugin_dir"/libggml-*.so; do
+                [ -f "$so" ] || continue
+                cp -L "$so" "$WHISPER_DST/$(basename "$so")"
+                chmod 755 "$WHISPER_DST/$(basename "$so")"
+            done
+        fi
+    done
+
+    # Rewrite Homebrew paths to @loader_path / @executable_path so the app works without Homebrew
+    install_name_tool -add_rpath "@executable_path" "$WHISPER_DST/whisper-cli" 2>/dev/null || true
+    for bin in "$WHISPER_DST"/whisper-cli "$WHISPER_DST"/*.dylib "$WHISPER_DST"/*.so; do
+        [ -f "$bin" ] || continue
+        if [[ "$bin" == *.dylib ]]; then
+            install_name_tool -id "@rpath/$(basename "$bin")" "$bin" 2>/dev/null || true
+        fi
+        install_name_tool -add_rpath "@loader_path" "$bin" 2>/dev/null || true
+        for dep in $(otool -L "$bin" | awk 'NR>1 {print $1}' | grep -E '^(/opt/homebrew/|/usr/local/)' || true); do
+            dep_name=$(basename "$dep")
+            if [ -f "$WHISPER_DST/$dep_name" ]; then
+                install_name_tool -change "$dep" "@loader_path/$dep_name" "$bin"
+            fi
+        done
+    done
+
+    echo "==> Bundled whisper files:"
+    ls -lh "$WHISPER_DST"
+else
+    echo "WARNING: whisper-cli not found on build host; local Whisper will require Homebrew whisper-cpp on target Mac." >&2
+fi
+
 # Create Info.plist with interpolated version (single source: $VERSION)
 cat << EOF > "$APP_PATH/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -166,7 +229,13 @@ xattr -cr "$APP_PATH" 2>/dev/null || true
 
 echo "==> Signing the bundle (ad-hoc GitHub path: no Developer ID / notarization per owner)..."
 echo "    NOTE: --timestamp omitted intentionally (Developer ID only, not applicable to ad-hoc '-')."
-codesign --force --deep --sign - --identifier "com.singar.app" --requirement '=designated => identifier "com.singar.app"' --entitlements "$ENTITLEMENTS" --options runtime "$APP_PATH"
+if [ -d "$APP_PATH/Contents/Resources/whisper" ]; then
+    for nested in "$APP_PATH/Contents/Resources/whisper"/*.dylib "$APP_PATH/Contents/Resources/whisper"/*.so "$APP_PATH/Contents/Resources/whisper/whisper-cli"; do
+        [ -f "$nested" ] || continue
+        codesign --force --sign - "$nested"
+    done
+fi
+codesign --force --sign - --identifier "com.singar.app" --requirement '=designated => identifier "com.singar.app"' --entitlements "$ENTITLEMENTS" --options runtime "$APP_PATH"
 
 echo "==> Verifying signature (fatal)..."
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
@@ -218,7 +287,7 @@ if [ -f "$ROOT/scripts/set_dmg_icon.swift" ] && [ -f "$ROOT/scripts/dmg_assets/a
 fi
 
 echo "==> Generating SHA256 checksum next to artifact..."
-shasum -a 256 "$DMG_PATH" | tee "$SHA_PATH"
+(cd "$ROOT" && shasum -a 256 "$(basename "$DMG_PATH")") | tee "$SHA_PATH"
 
 echo "==> Done: $DMG_PATH"
 ls -lh "$DMG_PATH" "$SHA_PATH"
