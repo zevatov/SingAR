@@ -204,6 +204,13 @@ final class DictationFocusTargetGate {
 /// Production probe: the ONLY type that touches real AX APIs for target
 /// verification. Never instantiated from tests.
 final class LiveAXFocusProbe: AXFocusProbing {
+    private static let messagingTimeoutSeconds: Float = 1.0
+
+    @inline(__always)
+    private func applyTimeout(_ element: AXUIElement) {
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeoutSeconds)
+    }
+
     func isProcessTrusted() -> Bool {
         AXIsProcessTrusted()
     }
@@ -219,6 +226,7 @@ final class LiveAXFocusProbe: AXFocusProbing {
         }
         let pid = frontApp.processIdentifier
         let appElem = AXUIElementCreateApplication(pid)
+        applyTimeout(appElem)
 
         var targetElement: AXUIElement = appElem
         var identity = FocusedElementIdentity(
@@ -234,6 +242,7 @@ final class LiveAXFocusProbe: AXFocusProbing {
         if AXUIElementCopyAttributeValue(appElem, kAXFocusedUIElementAttribute as CFString, &focusedCF) == .success,
            let focusedCF, CFGetTypeID(focusedCF) == AXUIElementGetTypeID() {
             let elem = focusedCF as! AXUIElement
+            applyTimeout(elem)
             targetElement = elem
             identity = readIdentity(elem)
             if identity.role == nil {
@@ -242,10 +251,12 @@ final class LiveAXFocusProbe: AXFocusProbing {
         } else {
             var sysResolved = false
             let sysElem = AXUIElementCreateSystemWide()
+            applyTimeout(sysElem)
             var sysFocusedCF: CFTypeRef?
             if AXUIElementCopyAttributeValue(sysElem, kAXFocusedUIElementAttribute as CFString, &sysFocusedCF) == .success,
                let sysFocusedCF, CFGetTypeID(sysFocusedCF) == AXUIElementGetTypeID() {
                 let elem = sysFocusedCF as! AXUIElement
+                applyTimeout(elem)
                 var elemPid: pid_t = 0
                 if AXUIElementGetPid(elem, &elemPid) == .success, elemPid == pid {
                     targetElement = elem
@@ -262,6 +273,7 @@ final class LiveAXFocusProbe: AXFocusProbing {
                 if AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &windowCF) == .success,
                    let windowCF, CFGetTypeID(windowCF) == AXUIElementGetTypeID() {
                     let winElem = windowCF as! AXUIElement
+                    applyTimeout(winElem)
                     targetElement = winElem
                     identity = readIdentity(winElem)
                     if identity.role == nil {
@@ -424,12 +436,14 @@ final class LiveAXFocusProbe: AXFocusProbing {
             return false
         }
         let appElem = AXUIElementCreateApplication(frontApp.processIdentifier)
+        applyTimeout(appElem)
         var focusedCF: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElem, kAXFocusedUIElementAttribute as CFString, &focusedCF) == .success,
               let focusedCF, CFGetTypeID(focusedCF) == AXUIElementGetTypeID() else {
             return false
         }
         let elem = focusedCF as! AXUIElement
+        applyTimeout(elem)
 
         var cfRange = CFRange(location: range.location, length: range.length)
         guard let rangeVal = AXValueCreate(.cfRange, &cfRange) else { return false }

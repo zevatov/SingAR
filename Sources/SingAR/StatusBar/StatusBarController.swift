@@ -10,7 +10,10 @@ final class StatusBarController {
     private(set) var status: AppStatus = .idle
     private var popover: NSPopover?
     private var eventMonitor: Any?
-    private var permissionsTimer: Timer?
+    private var themeObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    private var axObserver: NSObjectProtocol?
 
     var onOpenSettings: (() -> Void)?
     var onOpenOnboarding: (() -> Void)?
@@ -23,7 +26,18 @@ final class StatusBarController {
     }
 
     deinit {
-        permissionsTimer?.invalidate()
+        if let themeObserver {
+            DistributedNotificationCenter.default().removeObserver(themeObserver)
+        }
+        if let axObserver {
+            DistributedNotificationCenter.default().removeObserver(axObserver)
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
         }
@@ -37,8 +51,35 @@ final class StatusBarController {
     }
 
     private func setupPermissionsObserver() {
-        // Poll permissions every 1s to reactively update the menu bar dot (🟡 -> 🟢)
-        permissionsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        themeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.renderButton()
+        }
+
+        axObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.renderButton()
+        }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.renderButton()
+        }
+
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             self?.renderButton()
         }
     }
@@ -70,6 +111,7 @@ final class StatusBarController {
     }
 
     private func showPopover(_ sender: NSStatusBarButton) {
+        renderButton()
         DictationHistory.shared.reload()
         let pop = NSPopover()
         pop.contentSize = NSSize(width: 290, height: 420)

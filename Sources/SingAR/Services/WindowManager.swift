@@ -49,9 +49,12 @@ final class WindowManager: ObservableObject {
     }
 
     @objc private func settingsWindowWillClose(notification: Notification) {
-        if let window = notification.object as? NSWindow, window == settingsWindow {
-            settingsWindow = nil
-            NSApp.deactivate()
+        if let window = notification.object as? NSWindow {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+            if window == settingsWindow {
+                settingsWindow = nil
+                NSApp.deactivate()
+            }
         }
     }
 
@@ -103,9 +106,12 @@ final class WindowManager: ObservableObject {
     }
 
     @objc private func onboardingWindowWillClose(notification: Notification) {
-        if let window = notification.object as? NSWindow, window == onboardingWindow {
-            onboardingWindow = nil
-            NSApp.deactivate()
+        if let window = notification.object as? NSWindow {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+            if window == onboardingWindow {
+                onboardingWindow = nil
+                NSApp.deactivate()
+            }
         }
     }
 

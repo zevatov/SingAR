@@ -23,6 +23,7 @@ final class DictationIndicator {
 
     private var currentStatus: AppStatus = .idle
     private var smoothedLevel: CGFloat = 0
+    private var waveformPhase: CGFloat = 0
     private var lastTargetPoint: NSPoint = .zero
     private var isEmerging = false
     private var visibilityEpoch = 0
@@ -203,7 +204,10 @@ final class DictationIndicator {
             dispatchPrecondition(condition: .onQueue(.main))
             guard self.currentStatus == .listening else { return }
             guard self.panel.isVisible else { return }
-            self.smoothedLevel += (clamped - self.smoothedLevel) * 0.4
+            // Fast attack / gentler decay keeps speech peaks snappy and release fluid.
+            let alpha: CGFloat = clamped > self.smoothedLevel ? 0.55 : 0.25
+            self.smoothedLevel += (clamped - self.smoothedLevel) * alpha
+            self.waveformPhase += 0.35 + self.smoothedLevel * 0.45
             self.animateBars(level: self.smoothedLevel)
         }
     }
@@ -357,14 +361,16 @@ final class DictationIndicator {
         let heights: [CGFloat] = bars.indices.map { i in
             let centre = CGFloat(barCount - 1) / 2
             let distance = abs(CGFloat(i) - centre) / centre
-            let weight = 1 - distance * 0.55
-            let jitter = CGFloat.random(in: 0.85...1.15)
-            let rawHeight = (4 + level * 20 * weight) * jitter
+            let weight = 1 - distance * 0.48
+            // Smooth continuous phase modulation replaces harsh per-frame random jumps.
+            let wave = 0.82 + 0.18 * sin(waveformPhase + CGFloat(i) * 1.15)
+            let floorH: CGFloat = 4 + 1.5 * sin(waveformPhase * 0.5 + CGFloat(i) * 0.9)
+            let rawHeight = (floorH + level * 20 * weight) * wave
             return max(3, min(24, rawHeight))
         }
 
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.08)
+        CATransaction.setAnimationDuration(0.05)
         for (i, bar) in bars.enumerated() {
             let h = heights[i]
             let barW: CGFloat = 2.5

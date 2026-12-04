@@ -139,10 +139,28 @@ final class CloudASRErrorTests: XCTestCase {
         let all: [CloudASRError] = [
             .invalidKey(status: 401), .rateLimited, .serverError(status: 500),
             .network(underlying: URLError(.notConnectedToInternet)),
-            .timeout, .cancelled, .emptySpeech, .missingKey
+            .timeout, .cancelled, .emptySpeech, .missingKey,
+            .missingModel, .missingBinary, .geminiPreconditionFailed
         ]
         for e in all {
             XCTAssertFalse(e.userMessage.isEmpty, "empty message for \(e)")
         }
+        XCTAssertTrue(CloudASRError.geminiPreconditionFailed.showsDedicatedMessage)
+        XCTAssertEqual(CloudASRError.geminiPreconditionFailed.logCode, "http_400_precondition")
+    }
+
+    func testPolishReliabilityAndWhisperLanguageHelpers() {
+        XCTAssertEqual(CloudASR.polishTimeoutInterval(forCharacterCount: 20), 6.0, accuracy: 0.01)
+        XCTAssertEqual(CloudASR.polishTimeoutInterval(forCharacterCount: 1500), 16.0, accuracy: 0.01)
+
+        XCTAssertTrue(CloudASR.shouldFallbackPolishModel(after: .timeout))
+        XCTAssertTrue(CloudASR.shouldFallbackPolishModel(after: .serverError(status: 503)))
+        XCTAssertTrue(CloudASR.shouldFallbackPolishModel(after: .rateLimited))
+        XCTAssertFalse(CloudASR.shouldFallbackPolishModel(after: .invalidKey(status: 401)))
+        XCTAssertFalse(CloudASR.shouldFallbackPolishModel(after: .geminiPreconditionFailed))
+
+        XCTAssertEqual(CloudASR.localWhisperLanguageArgument(for: .auto), "auto")
+        XCTAssertEqual(CloudASR.localWhisperLanguageArgument(for: .ru), "ru")
+        XCTAssertEqual(CloudASR.localWhisperLanguageArgument(for: .en), "en")
     }
 }

@@ -3,11 +3,120 @@ import AppKit
 import CoreAudio
 import IOKit.pwr_mgt
 
-/// Pauses background media while dictating and intelligently resumes only if it was actually playing.
-/// Supports native Apple Music, Spotify, browsers (YouTube/video in Safari, Chrome, Firefox), and Electron apps (Yandex Music).
-/// Uses private MediaRemote.framework commands, CoreAudio hardware IO probes, and dedicated process-guarded AppleScript.
-/// Completely avoids hardware media keys to prevent macOS Remote Control Daemon (rcd) from launching Apple Music.
+/// Pauses background media while dictating and intelligently resumes/unmutes only if it was actually playing.
+/// Supports:
+///   1. Dedicated native players (Apple Music, Spotify) via process-guarded AppleScript (never launches Music.app).
+///   2. Universal macOS 14.2+ CoreAudio Process Tap muting for Electron/Chromium/WebKit/player processes
+///      (Yandex Music, YouTube in Chrome/Safari/Firefox/Arc, VLC, Telegram) without touching MediaRemote
+///      or hardware media keys (`rcd`).
+///   3. Legacy MediaRemote.framework fallback where permitted by OS.
 final class MediaController {
+
+    struct CoreAudioOutputProcess: Equatable {
+        let objectID: AudioObjectID
+        let pid: pid_t
+        let bundleID: String
+    }
+
+    /// Encapsulates a macOS 14.2+ CoreAudio Process Tap + private Aggregate Device
+    /// with `CATapMuteBehavior.mutedWhenTapped`. Mutes only the target audio process(es)
+    /// while `AudioDeviceStart` is active, and restores audio cleanly on `stop()`.
+    @available(macOS 14.2, *)
+    private final class ProcessTapMuteSession {
+        private var tapID = AudioObjectID(kAudioObjectUnknown)
+        private var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
+        private var ioProcID: AudioDeviceIOProcID?
+        private var isRunning = false
+
+        func start(processObjectIDs: [AudioObjectID]) -> OSStatus {
+            stop()
+            guard !processObjectIDs.isEmpty else {
+                return OSStatus(kAudioHardwareUnspecifiedError)
+            }
+
+            let desc = CATapDescription(stereoMixdownOfProcesses: processObjectIDs)
+            desc.name = "SingAR Media Mute Tap"
+            desc.muteBehavior = .mutedWhenTapped
+            desc.isPrivate = true
+
+            var createdTapID = AudioObjectID(kAudioObjectUnknown)
+            let tapStatus = AudioHardwareCreateProcessTap(desc, &createdTapID)
+            guard tapStatus == noErr, createdTapID != AudioObjectID(kAudioObjectUnknown) else {
+                return tapStatus
+            }
+            self.tapID = createdTapID
+
+            let aggDesc: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "SingAR Media Mute Aggregate",
+                kAudioAggregateDeviceUIDKey: "com.singar.app.mediamute.\(UUID().uuidString)",
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceIsStackedKey: false,
+                kAudioAggregateDeviceTapAutoStartKey: true,
+                kAudioAggregateDeviceTapListKey: [
+                    [
+                        kAudioSubTapUIDKey: desc.uuid.uuidString,
+                        kAudioSubTapDriftCompensationKey: true
+                    ]
+                ]
+            ]
+
+            var createdAggID = AudioObjectID(kAudioObjectUnknown)
+            let aggStatus = AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &createdAggID)
+            guard aggStatus == noErr, createdAggID != AudioObjectID(kAudioObjectUnknown) else {
+                stop()
+                return aggStatus
+            }
+            self.aggregateDeviceID = createdAggID
+
+            var createdProcID: AudioDeviceIOProcID?
+            let procStatus = AudioDeviceCreateIOProcIDWithBlock(&createdProcID, createdAggID, nil) { _, _, _, _, _ in
+                // Deliberate no-op pull IOProc: reading the tap activates `.mutedWhenTapped`
+                // with zero allocations on the real-time CoreAudio thread.
+            }
+            guard procStatus == noErr, let createdProcID else {
+                stop()
+                return procStatus
+            }
+            self.ioProcID = createdProcID
+
+            let startStatus = AudioDeviceStart(createdAggID, createdProcID)
+            guard startStatus == noErr else {
+                stop()
+                return startStatus
+            }
+            self.isRunning = true
+            return noErr
+        }
+
+        func stop() {
+            if isRunning,
+               aggregateDeviceID != AudioObjectID(kAudioObjectUnknown),
+               let ioProcID {
+                _ = AudioDeviceStop(aggregateDeviceID, ioProcID)
+            }
+            isRunning = false
+
+            if aggregateDeviceID != AudioObjectID(kAudioObjectUnknown),
+               let ioProcID {
+                _ = AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID)
+            }
+            ioProcID = nil
+
+            if aggregateDeviceID != AudioObjectID(kAudioObjectUnknown) {
+                _ = AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+                aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
+            }
+
+            if tapID != AudioObjectID(kAudioObjectUnknown) {
+                _ = AudioHardwareDestroyProcessTap(tapID)
+                tapID = AudioObjectID(kAudioObjectUnknown)
+            }
+        }
+
+        deinit {
+            stop()
+        }
+    }
 
     private let handle: UnsafeMutableRawPointer?
 
@@ -17,19 +126,23 @@ final class MediaController {
         "kMRMediaRemoteCommandTogglePlayPause": 2,
     ]
 
-    /// Sources this session actually paused. `nil` until a pause plan is
-    /// stored; resume of a nil plan sends no Play (media that was already
-    /// paused before dictation must stay paused).
+    /// Serializes CoreAudio / AppleScript media probes & taps completely off the Main Thread.
+    private let mediaQueue = DispatchQueue(label: "com.singar.media-controller", qos: .userInitiated)
+    private let stateLock = NSLock()
     private var pausedPlan: MediaPlaybackRouting.PausePlan?
-    /// Bumped when a resume is consumed or a newer pause replaces it, so a
-    /// late confirmation cannot send a second Play into a finished session.
     private var resumeEpoch = 0
+    private var activeSessionID = 0
+    private var processTapSession: AnyObject?
 
     init() {
         handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)
     }
 
     deinit {
+        if #available(macOS 14.2, *), let session = processTapSession as? ProcessTapMuteSession {
+            session.stop()
+        }
+        processTapSession = nil
         if let handle { dlclose(handle) }
     }
 
@@ -53,59 +166,148 @@ final class MediaController {
 
     /// First probe that reports playback, in the same order as the pause decision.
     func playingDetector() -> PlaybackDetector {
-        // Layer 1: CoreAudio active output stream check (Yandex Music, Firefox, Chrome, Safari, VLC, etc.)
         if isCoreAudioOutputPlaying() {
             return .coreAudio
         }
-
-        // Layer 2: MediaRemote NowPlaying Application isPlaying check
-        if isMediaRemotePlaying() {
-            return .mediaRemote
-        }
-
-        // Layer 3: Apple Music dedicated player state (process-guarded, never launches Music.app)
         if isAppleMusicPlaying() {
             return .music
         }
-
-        // Layer 4: Spotify dedicated player state (process-guarded)
         if isSpotifyPlaying() {
             return .spotify
         }
-
-        // Layer 5: IOKit power assertions (video-playing in browsers preventing display sleep)
+        if isMediaRemotePlaying() {
+            return .mediaRemote
+        }
         if isIOKitVideoPlaying() {
             return .iokitVideo
         }
-
         return .none
     }
 
     /// Asynchronous check for backward compatibility with existing callers.
     func isMediaPlaying(completion: @escaping (Bool) -> Void) {
-        let playing = isAnyMediaPlaying()
-        completion(playing)
+        mediaQueue.async { [weak self] in
+            let playing = self?.isAnyMediaPlaying() ?? false
+            DispatchQueue.main.async {
+                completion(playing)
+            }
+        }
     }
 
     // MARK: - Media Actions
 
-    /// Pauses only the sources that are verified playing right now.
-    /// MediaRemote Pause is sent only when Now Playing itself is playing —
-    /// CoreAudio / IOKit noise is not an addressable client.
-    /// Returns `true` when at least one addressable source was paused.
+    /// Non-blocking entry point used by `DictationController.startDictation()`.
+    /// Probes CoreAudio / Music / Spotify and arms Process Tap on `mediaQueue`
+    /// so the Main Thread is never blocked by AppleScript or CoreAudio calls.
+    func pauseBackgroundMediaAsync(sessionID: Int, completion: @escaping (Bool) -> Void) {
+        mediaQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            let paused = self.performPauseBackgroundMedia(sessionID: sessionID)
+            DispatchQueue.main.async {
+                completion(paused)
+            }
+        }
+    }
+
+    /// Synchronous helper preserved for unit tests and direct callers.
     @discardableResult
     func pauseBackgroundMedia() -> Bool {
-        let playingPID = coreAudioRunningOutputPID()
-        let snapshot = currentSnapshot(coreAudioPlaying: playingPID != nil)
-        let plan = MediaPlaybackRouting.pausePlan(from: snapshot, pausedPID: playingPID)
-        // A probe-only snapshot (CoreAudio / IOKit, no addressed player) must
-        // not invalidate a resume confirmation that is still in flight.
-        // A CoreAudio PID alone does not store a plan and does not pause
-        // MediaRemote — only Music / Spotify / Now Playing set touchesAnything.
-        if plan.touchesAnything {
-            resumeEpoch &+= 1
-            pausedPlan = plan
+        mediaQueue.sync {
+            performPauseBackgroundMedia(sessionID: 0)
         }
+    }
+
+    private func performPauseBackgroundMedia(sessionID: Int) -> Bool {
+        let activeOutputs = coreAudioRunningOutputProcesses()
+        let primaryProcess = activeOutputs.first
+
+        let musicPlaying = isAppleMusicPlaying()
+        let spotifyPlaying = isSpotifyPlaying()
+        // Only spend time probing legacy MediaRemote when CoreAudio or Video exists on pre-15.4
+        // or neither native player responded; modern macOS 14.2+ uses Process Tap instead.
+        let supportsProcessTap: Bool = {
+            if #available(macOS 14.2, *) { return true }
+            return false
+        }()
+
+        let nonNativeOutputs = activeOutputs.filter { proc in
+            if musicPlaying && proc.bundleID == "com.apple.Music" { return false }
+            if spotifyPlaying && proc.bundleID == "com.spotify.client" { return false }
+            return true
+        }
+
+        let mediaRemotePlaying: Bool
+        if musicPlaying || spotifyPlaying || (supportsProcessTap && !nonNativeOutputs.isEmpty) {
+            mediaRemotePlaying = false
+        } else {
+            mediaRemotePlaying = isMediaRemotePlaying()
+        }
+
+        let snapshot = MediaPlaybackRouting.Snapshot(
+            musicPlaying: musicPlaying,
+            spotifyPlaying: spotifyPlaying,
+            mediaRemotePlaying: mediaRemotePlaying,
+            coreAudioPlaying: !activeOutputs.isEmpty,
+            iokitVideoPlaying: isIOKitVideoPlaying(),
+            processTapAvailable: supportsProcessTap && !nonNativeOutputs.isEmpty
+        )
+        var plan = MediaPlaybackRouting.pausePlan(from: snapshot, pausedPID: primaryProcess?.pid)
+
+        var musicPaused = false
+        var spotifyPaused = false
+        var mediaRemotePaused = false
+        var processTapMuted = false
+
+        if plan.music {
+            musicPaused = runPlayerScript("tell application \"Music\" to pause")
+            logMediaCommand(action: "pause", command: "Music", sent: musicPaused)
+        }
+        if plan.spotify {
+            spotifyPaused = runPlayerScript("tell application \"Spotify\" to pause")
+            logMediaCommand(action: "pause", command: "Spotify", sent: spotifyPaused)
+        }
+        if plan.mediaRemote {
+            mediaRemotePaused = sendCommand("kMRMediaRemoteCommandPause")
+            logMediaCommand(action: "pause", command: "MediaRemote", sent: mediaRemotePaused)
+        }
+        if plan.processTap {
+            if #available(macOS 14.2, *) {
+                let objectIDs = nonNativeOutputs.map(\.objectID)
+                let tapSession = ProcessTapMuteSession()
+                let status = tapSession.start(processObjectIDs: objectIDs)
+                if status == noErr {
+                    stateLock.lock()
+                    if let prev = self.processTapSession as? ProcessTapMuteSession {
+                        prev.stop()
+                    }
+                    self.processTapSession = tapSession
+                    stateLock.unlock()
+                    processTapMuted = true
+                    AppLogger.shared.logPipeline(
+                        stage: "media",
+                        action: "pause",
+                        reason: "command=ProcessTap sent=true targets=\(objectIDs.count)"
+                    )
+                } else {
+                    tapSession.stop()
+                    AppLogger.shared.logPipeline(
+                        stage: "media",
+                        code: "process_tap_failed",
+                        action: "pause",
+                        reason: "status=\(status) targets=\(objectIDs.count)"
+                    )
+                }
+            }
+        }
+
+        plan.music = musicPaused
+        plan.spotify = spotifyPaused
+        plan.mediaRemote = mediaRemotePaused
+        plan.processTap = processTapMuted
+
         let detector = Self.detector(from: snapshot)
         let pidText = plan.pausedPID.map { String($0) } ?? "nil"
         if plan.touchesAnything || detector != .none {
@@ -115,22 +317,14 @@ final class MediaController {
                 reason: "detector=\(detector.rawValue) paused_source=\(plan.pausedSource.rawValue) pid=\(pidText)"
             )
         }
+
         guard plan.touchesAnything else { return false }
 
-        if plan.music {
-            let sent = runPlayerScript("tell application \"Music\" to pause")
-            logMediaCommand(action: "pause", command: "Music", sent: sent)
-        }
-        if plan.spotify {
-            let sent = runPlayerScript("tell application \"Spotify\" to pause")
-            logMediaCommand(action: "pause", command: "Spotify", sent: sent)
-        }
-        if plan.mediaRemote {
-            // Safe: rcd launches Music.app only for hardware key codes, not for
-            // an explicit kMRMediaRemoteCommandPause.
-            let sent = sendCommand("kMRMediaRemoteCommandPause")
-            logMediaCommand(action: "pause", command: "MediaRemote", sent: sent)
-        }
+        stateLock.lock()
+        resumeEpoch &+= 1
+        activeSessionID = sessionID
+        pausedPlan = plan
+        stateLock.unlock()
         return true
     }
 
@@ -143,19 +337,38 @@ final class MediaController {
         return .none
     }
 
-    /// Resumes ONLY the sources stored by the matching pause. A nil plan (this
-    /// controller never paused, or the caller already consumed the plan) sends
-    /// no Play — that is how already-paused media stays paused.
-    /// Never launches Music.app: Play goes to the same addressed source.
-    func resumeBackgroundMedia() {
-        // Decide from the stored plan, then drop it. A nil plan is `.none`
-        // and the guard sends no Play — already-paused media stays paused.
+    /// Resumes / unmutes ONLY the sources stored by the matching pause.
+    func resumeBackgroundMedia(sessionID: Int? = nil) {
+        mediaQueue.async { [weak self] in
+            self?.performResumeBackgroundMedia(sessionID: sessionID)
+        }
+    }
+
+    private func performResumeBackgroundMedia(sessionID: Int?) {
+        stateLock.lock()
+        if let sessionID, sessionID != activeSessionID {
+            stateLock.unlock()
+            return
+        }
         let stored = pausedPlan
         let plan = MediaPlaybackRouting.resumePlan(paused: stored)
         resumeEpoch &+= 1
         let epoch = resumeEpoch
         pausedPlan = nil
-        let detector = playingDetector()
+        let tapSession = processTapSession
+        processTapSession = nil
+        stateLock.unlock()
+
+        if #available(macOS 14.2, *), let session = tapSession as? ProcessTapMuteSession {
+            session.stop()
+            AppLogger.shared.logPipeline(
+                stage: "media",
+                action: "resume",
+                reason: "command=ProcessTap unmuted=true"
+            )
+        }
+
+        let detector = isCoreAudioOutputPlaying() ? PlaybackDetector.coreAudio : .none
         AppLogger.shared.logPipeline(
             stage: "media",
             action: "resume",
@@ -214,8 +427,12 @@ final class MediaController {
         pausedPID: pid_t?,
         play: @escaping () -> Bool
     ) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.resumeEpoch == epoch else { return }
+        mediaQueue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let currentEpoch = self.resumeEpoch
+            self.stateLock.unlock()
+            guard currentEpoch == epoch else { return }
             // PID mismatch is telemetry only. Success stays `isSourcePlaying`
             // of this same source; a repeat uses `shouldRepeatPlay` and the
             // same `play` closure. Never Play Music, Spotify, or Now Playing
@@ -256,7 +473,7 @@ final class MediaController {
         switch source {
         case .music: return "com.apple.Music"
         case .spotify: return "com.spotify.client"
-        case .mediaRemote, .none: return ""
+        case .mediaRemote, .processTap, .none: return ""
         }
     }
 
@@ -300,9 +517,12 @@ final class MediaController {
     }
 
     /// First non-system PID with a running CoreAudio output, or nil.
-    /// Same process list, own-pid skip and bundle prefixes as the Bool probe.
-    /// Telemetry for the pause plan only — never an address for Play.
     func coreAudioRunningOutputPID() -> pid_t? {
+        coreAudioRunningOutputProcesses().first?.pid
+    }
+
+    /// All active non-system CoreAudio output processes (excluding SingAR itself).
+    func coreAudioRunningOutputProcesses() -> [CoreAudioOutputProcess] {
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -310,12 +530,12 @@ final class MediaController {
         )
         var dataSize: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize) == noErr else {
-            return nil
+            return []
         }
         let count = Int(dataSize) / MemoryLayout<AudioObjectID>.size
         var processIDs = [AudioObjectID](repeating: 0, count: count)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize, &processIDs) == noErr else {
-            return nil
+            return []
         }
 
         let myPid = getpid()
@@ -324,9 +544,11 @@ final class MediaController {
             "systemsoundserverd",
             "com.apple.mediaremoted",
             "com.apple.cmio",
-            "com.apple.audio"
+            "com.apple.audio",
+            "com.apple.soundanalysisd"
         ]
 
+        var matched: [CoreAudioOutputProcess] = []
         for pidObj in processIDs {
             var pid: pid_t = 0
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
@@ -361,10 +583,10 @@ final class MediaController {
             let bId = bundleID as String
             if !ignoredBundlePrefixes.contains(where: { bId.hasPrefix($0) }) {
                 AppLogger.shared.log("🎵 MediaController: active audio player found via CoreAudio: PID=\(pid), bundle=\(bId)")
-                return pid
+                matched.append(CoreAudioOutputProcess(objectID: pidObj, pid: pid, bundleID: bId))
             }
         }
-        return nil
+        return matched
     }
 
     /// Checks if MediaRemote reports active playback using canonical MRMediaRemoteGetNowPlayingApplicationIsPlaying.

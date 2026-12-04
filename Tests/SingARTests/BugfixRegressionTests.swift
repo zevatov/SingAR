@@ -220,4 +220,42 @@ final class BugfixRegressionTests: XCTestCase {
         let actualSHA = try ModelDownloadManager.sha256HexOfFile(at: partURL)
         XCTAssertTrue(ModelDownloadManager.verifySHA256(data: payload, expected: actualSHA))
     }
+
+    func testCancelSoundAndWaveformThrottleSeams() {
+        XCTAssertFalse(DictationController.shouldPlayCancelSound(wasDictating: false))
+        XCTAssertTrue(DictationController.shouldPlayCancelSound(wasDictating: true))
+
+        XCTAssertFalse(DictationController.shouldEmitWaveformLevel(lastEmitUptime: 10.0, nowUptime: 10.010))
+        XCTAssertTrue(DictationController.shouldEmitWaveformLevel(lastEmitUptime: 10.0, nowUptime: 10.025))
+    }
+
+    func testLocalWhisperServerMultipartBodyAndExtractText() {
+        let wav = Data("RIFFtest".utf8)
+        let body = LocalWhisperServerManager.buildMultipartBody(
+            boundary: "B123",
+            wavData: wav,
+            language: "auto",
+            prompt: "SingAR, ReTypeR",
+            translate: true
+        )
+        let text = String(decoding: body, as: UTF8.self)
+        XCTAssertTrue(text.contains("name=\"language\"\r\n\r\nauto\r\n"))
+        XCTAssertTrue(text.contains("name=\"prompt\"\r\n\r\nSingAR, ReTypeR\r\n"))
+        XCTAssertTrue(text.contains("name=\"translate\"\r\n\r\ntrue\r\n"))
+        XCTAssertTrue(text.contains("filename=\"audio.wav\""))
+
+        let json = Data(#"{"text":" hello world "}"#.utf8)
+        XCTAssertEqual(LocalWhisperServerManager.extractText(from: json), " hello world ")
+    }
+
+    func testDefaultSettingsMatchLocalWhisperOfflineProfile() {
+        let defaults = AppSettings.defaultValuesDictionary()
+        XCTAssertEqual(defaults["cloudModel"] as? String, CloudModel.localWhisperTurbo.rawValue)
+        XCTAssertEqual(defaults["cloudCleanup"] as? Bool, false)
+        XCTAssertEqual(defaults["stopOnFocusLoss"] as? Bool, false)
+        XCTAssertEqual(defaults["launchAtLogin"] as? Bool, true)
+        XCTAssertEqual(defaults["liveDraftMode"] as? String, LiveDraftDisplayMode.hudOnly.rawValue)
+        XCTAssertEqual(defaults["whisperModelFlavor"] as? String, WhisperModelFlavor.turbo.rawValue)
+        XCTAssertEqual(defaults["language"] as? String, ASRLanguage.auto.rawValue)
+    }
 }

@@ -44,12 +44,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WindowManager.shared.showOnboarding()
         }
 
-        // React to enable/pause changes
+        // React to enable/pause changes (skip initial replay on launch so we never
+        // emit spurious cancel/stop sounds at startup or on no-op toggles).
         AppSettings.shared.$enabled
+            .dropFirst()
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 if !enabled {
-                    self?.dictation.cancelDictation()
+                    if self?.dictation.canCancel == true {
+                        self?.dictation.cancelDictation()
+                    }
                     self?.hotkey.forceReset()
                 }
                 self?.statusBar.renderButton()
@@ -85,5 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkey?.uninstall()
+        dictation?.resumeMediaIfNeeded()
+        LocalWhisperServerManager.shared.stop(reason: "app_terminate")
     }
 }

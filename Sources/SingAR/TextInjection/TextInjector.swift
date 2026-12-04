@@ -34,7 +34,7 @@ final class TextInjector {
     func typeText(_ text: String) {
         guard !text.isEmpty else { return }
         injectionQueue.async {
-            let source = CGEventSource(stateID: .hidSystemState)
+            let source = CGEventSource(stateID: .privateState)
             for char in text {
                 // Use the Unicode-aware key event path: post a keyDown with the
                 // character attached. This handles Latin, Cyrillic, punctuation.
@@ -55,7 +55,7 @@ final class TextInjector {
     func backspace(count: Int) {
         guard count > 0 else { return }
         injectionQueue.async {
-            let source = CGEventSource(stateID: .hidSystemState)
+            let source = CGEventSource(stateID: .privateState)
             // 3ms delay ensures heavy Electron and native editors never drop backspaces (фон)
             let delayMicros: useconds_t = 3000
             // 0x33 = Delete/Backspace key code.
@@ -78,7 +78,7 @@ final class TextInjector {
         let pasteText = text
         injectionQueue.async { [weak self] in
             if eraseCount > 0 {
-                let source = CGEventSource(stateID: .hidSystemState)
+                let source = CGEventSource(stateID: .privateState)
                 for _ in 0..<eraseCount {
                     let down = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: true)
                     let up = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: false)
@@ -103,7 +103,7 @@ final class TextInjector {
         guard backspaces > 0 || !text.isEmpty else { return }
         injectionQueue.async {
             if backspaces > 0 {
-                let source = CGEventSource(stateID: .hidSystemState)
+                let source = CGEventSource(stateID: .privateState)
                 for _ in 0..<backspaces {
                     let down = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: true)
                     let up = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: false)
@@ -114,7 +114,7 @@ final class TextInjector {
                 usleep(Self.settleMicros) // settle в фоне, не на main
             }
             if !text.isEmpty {
-                let source = CGEventSource(stateID: .hidSystemState)
+                let source = CGEventSource(stateID: .privateState)
                 for char in text {
                     let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
                     let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
@@ -167,20 +167,13 @@ final class TextInjector {
         // have fully consumed Cmd+V before clipboard restoration starts.
         let restoreItem = DispatchWorkItem { [weak self, savedItems, expectedChangeCount] in
             guard let self else { return }
-            // Verify user hasn't copied anything new during the paste window.
-            guard self.pasteboard.changeCount == expectedChangeCount else {
+            if !Self.restorePasteboard(
+                self.pasteboard,
+                savedItems: savedItems,
+                expectedChangeCount: expectedChangeCount
+            ) {
                 NSLog("[SingAR] Clipboard changeCount changed (%ld != %ld) — user copied new content, skipping restore",
                       self.pasteboard.changeCount, expectedChangeCount)
-                return
-            }
-            guard !savedItems.isEmpty else { return }
-            self.pasteboard.clearContents()
-            for dict in savedItems {
-                let item = NSPasteboardItem()
-                for (type, data) in dict {
-                    item.setData(data, forType: type)
-                }
-                self.pasteboard.writeObjects([item])
             }
         }
 
@@ -188,8 +181,33 @@ final class TextInjector {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: restoreItem)
     }
 
+    @discardableResult
+    static func restorePasteboard(
+        _ pasteboard: NSPasteboard,
+        savedItems: [[NSPasteboard.PasteboardType: Data]],
+        expectedChangeCount: Int
+    ) -> Bool {
+        // Verify user hasn't copied anything new during the paste window.
+        guard pasteboard.changeCount == expectedChangeCount else {
+            return false
+        }
+        pasteboard.clearContents()
+        guard !savedItems.isEmpty else {
+            return true
+        }
+        let items: [NSPasteboardItem] = savedItems.map { dict in
+            let item = NSPasteboardItem()
+            for (type, data) in dict {
+                item.setData(data, forType: type)
+            }
+            return item
+        }
+        pasteboard.writeObjects(items)
+        return true
+    }
+
     private func postPaste() {
-        let source = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .privateState)
         let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: true)
         let vDown   = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
         let vUp     = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)

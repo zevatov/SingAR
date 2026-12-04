@@ -53,7 +53,9 @@ final class AudioRecorder {
         converter = AVAudioConverter(from: inputFormat, to: targetFormat)
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+        // 1024 frames (~21 ms at 48 kHz -> ~46 buffers/sec) drives a fluid HUD waveform
+        // without changing VAD/capture accounting (which are frame-accurate).
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             self?.resample(buffer)
         }
 

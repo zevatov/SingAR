@@ -61,25 +61,32 @@ final class AppLogger {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    private static let urlRegex = try? NSRegularExpression(
+        pattern: "(https?|wss?)://\\S+",
+        options: .caseInsensitive
+    )
+    private static let queryKeyRegex = try? NSRegularExpression(
+        pattern: "([?&](key|api_key|apiKey)=)[^\\s&]+",
+        options: .caseInsensitive
+    )
+    private static let headerKeyRegex = try? NSRegularExpression(
+        pattern: "(x-goog-api-key\\s*[:=]\\s*)\\S+",
+        options: .caseInsensitive
+    )
+
     /// Этап 1: санитизация перед записью в лог. Убирает URL (http/https/ws/wss),
     /// остатки query с секретом, заголовок ключа; тела/полный текст сюда не класть —
     /// для текста только `redactedPreview`. Pure-seam, offline-тестируемо.
     static func sanitize(_ message: String) -> String {
         var out = message
-        // URL целиком → плейсхолдер (запрет записи URL).
-        // Паттерн намеренно без секрета: матчит только схему+хост, не значения.
-        let urlPattern = "(https?|wss?)://\\S+"
-        if let urlRegex = try? NSRegularExpression(pattern: urlPattern, options: .caseInsensitive) {
+        if let urlRegex {
             out = urlRegex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "<url-redacted>")
         }
-        // Остатки query с секретом без схемы.
-        let queryKeyPattern = "([?&](key|api_key|apiKey)=)[^\\s&]+"
-        if let keyRegex = try? NSRegularExpression(pattern: queryKeyPattern, options: .caseInsensitive) {
-            out = keyRegex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<redacted>")
+        if let queryKeyRegex {
+            out = queryKeyRegex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<redacted>")
         }
-        // Заголовок с ключом, если кто-то попытался залогировать его значение.
-        if let hdrRegex = try? NSRegularExpression(pattern: "(x-goog-api-key\\s*[:=]\\s*)\\S+", options: .caseInsensitive) {
-            out = hdrRegex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<redacted>")
+        if let headerKeyRegex {
+            out = headerKeyRegex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1<redacted>")
         }
         return out
     }

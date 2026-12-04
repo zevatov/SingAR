@@ -86,7 +86,36 @@ final class FocusGuardAndClipboardTests: XCTestCase {
     }
 
     func testAppVersionMatchesCurrent() {
-        XCTAssertEqual(AppVersion.current, "2.4.3")
+        XCTAssertEqual(AppVersion.current, "2.5.0")
+    }
+
+    func testRestorePasteboardClearsWhenOriginallyEmptyAndRestoresMultipleItems() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboard.clearContents()
+
+        // 1. Originally empty clipboard -> must end empty (never leave dictated text behind).
+        pasteboard.setString("dictated text", forType: .string)
+        let emptyTargetCount = pasteboard.changeCount
+        XCTAssertTrue(TextInjector.restorePasteboard(pasteboard, savedItems: [], expectedChangeCount: emptyTargetCount))
+        XCTAssertNil(pasteboard.string(forType: .string))
+
+        // 2. Mismatched changeCount -> user copied something else, skip restore.
+        pasteboard.setString("user copied new", forType: .string)
+        XCTAssertFalse(TextInjector.restorePasteboard(pasteboard, savedItems: [[.string: Data("old".utf8)]], expectedChangeCount: emptyTargetCount))
+        XCTAssertEqual(pasteboard.string(forType: .string), "user copied new")
+
+        // 3. Multiple saved items restored in a single writeObjects batch.
+        pasteboard.clearContents()
+        pasteboard.setString("temporary paste", forType: .string)
+        let matchCount = pasteboard.changeCount
+        let saved: [[NSPasteboard.PasteboardType: Data]] = [
+            [.string: Data("item-one".utf8)],
+            [.string: Data("item-two".utf8)]
+        ]
+        XCTAssertTrue(TextInjector.restorePasteboard(pasteboard, savedItems: saved, expectedChangeCount: matchCount))
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 2)
+        XCTAssertEqual(pasteboard.pasteboardItems?.first?.string(forType: .string), "item-one")
+        XCTAssertEqual(pasteboard.pasteboardItems?.last?.string(forType: .string), "item-two")
     }
 
     func testVADInitialSilenceState() {

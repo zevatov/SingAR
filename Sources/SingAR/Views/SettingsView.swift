@@ -390,6 +390,21 @@ struct SettingsView: View {
 
                         Divider()
 
+                        VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Личный словарь терминов:")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("Имена проектов, брендов и специфические термины через запятую — передаются в Whisper и AI-постобработку.")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.secondary)
+                            }
+                            TextField("Например: SingAR, ReTypeR, M-tovik, Obsidian, Zevatov", text: $settings.customGlossary)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11))
+                        }
+
+                        Divider()
+
                         VStack(alignment: .leading, spacing: 3) {
                             Toggle("Live-ввод: отображать слова прямо во время речи", isOn: $settings.livePartials)
                                 .toggleStyle(.checkbox)

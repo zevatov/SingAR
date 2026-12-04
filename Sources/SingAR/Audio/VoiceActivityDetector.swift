@@ -117,11 +117,7 @@ final class VoiceActivityDetector {
     }
 
     private static func emitDiagnostic(frames: Int, speech: Int, threshold: Float) {
-        AppLogger.shared.logPipeline(
-            stage: "vad",
-            code: "diagnostic",
-            reason: "frames=\(frames) speech=\(speech) threshold=\(String(format: "%.3f", threshold))"
-        )
+        AppLogger.shared.log("stage=vad info=diagnostic reason=frames=\(frames) speech=\(speech) threshold=\(String(format: "%.3f", threshold))")
     }
 
     func feed(_ buffer: AVAudioPCMBuffer) {

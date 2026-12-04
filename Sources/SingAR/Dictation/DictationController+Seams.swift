@@ -200,4 +200,21 @@ extension DictationController {
             return false
         }
     }
+
+    /// Spurious stop sound prevention: cancel sound plays ONLY when an active
+    /// recording was actually stopped by cancelDictation (never on idle startup
+    /// or Settings enable/disable toggles).
+    nonisolated static func shouldPlayCancelSound(wasDictating: Bool) -> Bool {
+        wasDictating
+    }
+
+    /// Wall-clock waveform throttle so HUD updates stay smooth (~45 Hz) regardless
+    /// of audio tap buffer size or hardware sample rate.
+    nonisolated static func shouldEmitWaveformLevel(
+        lastEmitUptime: TimeInterval,
+        nowUptime: TimeInterval,
+        minInterval: TimeInterval = 1.0 / 45.0
+    ) -> Bool {
+        (nowUptime - lastEmitUptime) >= minInterval
+    }
 }

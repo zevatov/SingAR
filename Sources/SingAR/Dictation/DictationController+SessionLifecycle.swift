@@ -133,10 +133,22 @@ extension DictationController {
         injector.cancelPendingRestore()
         logStage("recording", startedAt: recordingStartedAt)
 
-        // Smart Media Pause: single-pass probe + pause; arms resume only if an addressable player paused
+        // Smart Media Pause: async off Main Thread so CoreAudio / AppleScript / Process Tap
+        // never delay dictation startup; guarded by session generation against rapid cancel.
         if settings.pauseMedia {
-            pausedMediaGeneration = media.pauseBackgroundMedia() ? sessionGeneration : nil
+            let pauseGen = sessionGeneration
+            media.pauseBackgroundMediaAsync(sessionID: pauseGen) { [weak self] didPause in
+                guard let self, didPause else { return }
+                if self.isDictating && self.sessionGeneration == pauseGen {
+                    self.pausedMediaGeneration = pauseGen
+                } else {
+                    self.media.resumeBackgroundMedia(sessionID: pauseGen)
+                }
+            }
         }
+
+        // Pre-warm local Whisper Metal server while the user speaks so finalize latency drops <1s.
+        LocalWhisperServerManager.shared.warmUpIfConfigured()
 
         vad.reset()
         statusBar.setStatus(.listening)
@@ -146,19 +158,12 @@ extension DictationController {
         // PRE-DMG-FIX: a new generation invalidates any older captured target.
         focusTargetGate.invalidate(generation: sessionGeneration &- 1)
         showIndicatorNearStatusBar()
-        // Этап 2: уровень на главную с троттлингом. VAD `feed` идёт на realtime
-        // tap-потоке; `onLevel` вызывается на нём же на КАЖДЫЙ буфер (~100/с).
-        // Троттлинг до ~15/с + hop на main: индикатор (`setLevel`) трогает UI
-        // только на main (там же `dispatchPrecondition(.onQueue(.main))`).
-        // `lastLevelSentAt` живёт на main (колбэк уже на main после hop? нет —
-        // VAD зовёт на tap, поэтому троттлинг через lock-free атомик времени:
-        // читаем/пишем под main-hop? Проще: дроссель по счётчику буферов —
-        // каждый 6-й (~16/с при 100 буф/с) + main-hop. Состояние счётчика —
-        // локальная var в замыкании tap-потока (один tap = один поток).
-        var levelTick = 0
+        // Wall-clock waveform throttling (~45 Hz -> smooth fluid animation across all sample rates).
+        var lastLevelEmitUptime: TimeInterval = 0
         vad.onLevel = { [weak self] level in
-            levelTick &+= 1
-            guard levelTick % 6 == 0 else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard Self.shouldEmitWaveformLevel(lastEmitUptime: lastLevelEmitUptime, nowUptime: now) else { return }
+            lastLevelEmitUptime = now
             let clamped = max(0, min(1, level))
             DispatchQueue.main.async { [weak self] in
                 self?.indicator.setLevel(clamped)
@@ -258,7 +263,9 @@ extension DictationController {
         isDictating = false
         stopFocusMonitoring()
         audio.stop()
-        SoundFeedback.stop()
+        if Self.shouldPlayCancelSound(wasDictating: wasDictating) {
+            SoundFeedback.stop()
+        }
         indicator.hide()
         injector.cancelPendingRestore()
 
@@ -348,13 +355,9 @@ extension DictationController {
     }
 
     func resumeMediaIfNeeded() {
-        // Resume only when this session actually confirmed playing media; the
-        // marker is consumed so a stale late callback cannot trigger a second
-        // resume (cancelDictation has already bumped the generation, hence no
-        // generation comparison here — the marker itself is the proof).
-        guard pausedMediaGeneration != nil else { return }
+        guard let pausedGen = pausedMediaGeneration else { return }
         pausedMediaGeneration = nil
-        media.resumeBackgroundMedia()
+        media.resumeBackgroundMedia(sessionID: pausedGen)
     }
 
     func logStage(_ stage: String, startedAt: Date, completed: Bool = false, errorCode: String? = nil) {

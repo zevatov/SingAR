@@ -9,7 +9,7 @@
 [![Metal GPU](https://img.shields.io/badge/Metal-GPU%20Accelerated-0078D7?style=for-the-badge&logo=apple)](https://developer.apple.com/metal/)
 [![Tests](https://img.shields.io/badge/Tests-Passing-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v2.4.3-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
+[![Release](https://img.shields.io/badge/Release-v2.5.0-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
 [![Telegram](https://img.shields.io/badge/Telegram-Канал-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+fgfWiMVNgDdlMTYy)
 
 <br/>
@@ -18,7 +18,7 @@
 
 <br/>
 
-[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v243) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
+[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v250) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
 
 </div>
 
@@ -42,7 +42,7 @@ SingAR расшифровывает речь, автоматически нор�
 
 ---
 
-## ✨ Ключевые возможности v2.4.3
+## ✨ Ключевые возможности v2.5.0
 
 ### 1. Whisper на Metal GPU и AI-промптинг с переводом (100% Offline)
 Полная автономность и конфиденциальность на нейроядрах и графическом процессоре Apple Silicon (M1/M2/M3/M4) с аппаратным ускорением Metal:
@@ -73,8 +73,8 @@ SingAR расшифровывает речь, автоматически нор�
 - Парящая темная капсула под строкой меню с живой визуализацией звуковой волны при записи, спиннером обработки и зелёным маркером вставки.
 - Приятные нативные звуковые эффекты начала и завершения записи с возможностью быстрого отключения (**Mute / Unmute**) в 1 клик прямо из строки меню.
 
-### 6. Smart Media Control
-Автоматически ставит фоновое воспроизведение музыки или видео (Spotify, Apple Music, YouTube) на паузу при нажатии горячей клавиши и возобновляет звук после завершения фразы. В 2.3.1 возобновление известно как нестабильное (Known Issue) — подробности в [docs/release-notes-2.3.1.md](docs/release-notes-2.3.1.md).
+### 6. Smart Media Control (AppleScript + CoreAudio Process Tap)
+Автоматически ставит Apple Music и Spotify на паузу во время диктовки и временно приглушает звук плееров и браузеров (Яндекс Музыка, Chrome, Safari, Firefox, Telegram, VLC) через нативный macOS 14.2+ **CoreAudio Process Tap** с мгновенным восстановлением по завершении фразы. Подробнее — в [docs/release-notes-2.5.0.md](docs/release-notes-2.5.0.md).
 
 ### 7. Защита от обрезки речи (VAD Grace-Tail) и отмена по Esc
 - Встроенный «хвост тишины» (`graceSeconds = 0.7`) в детекторе речевой активности гарантирует, что последнее слово не потеряется при быстром отпускании клавиши.

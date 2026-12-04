@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-04
+
+> **Релиз 2.5.0**: тёплый локальный Whisper (`whisper-server` на Metal GPU, `< 1 с`), приглушение Яндекс Музыки и браузеров через macOS CoreAudio Process Tap, плавная 45 Гц анимация HUD, устранение паразитного звука при старте/переключении, надёжный Gemini Polish (`6–16 с` + fallback на `gemini-2.5-flash-lite`), пользовательский словарь терминов, приватная инъекция `.privateState`, единый инстанс (`LSMultipleInstancesProhibited`) и стабильная подпись `Apple Development`.
+
+### Fixed
+- **Анимация звуковой волны в HUD (`AudioRecorder.swift`, `DictationController+SessionLifecycle.swift`, `DictationIndicator.swift`)**: размер аудиобуфера уменьшен с `4096` (~10 Гц) до `1024` (~46 Гц), счётчик `% 6` (дававший ~1.6 FPS) заменён на временной троттлинг ~45 Гц, добавлена плавная фазовая интерполяция и быстрая атака столбиков.
+- **Фоновое приглушение Яндекс Музыки и браузеров (`MediaController.swift`, `MediaPlaybackRouting.swift`)**: добавлен публичный macOS 14.2+ **CoreAudio Process Tap** (`AudioHardwareCreateProcessTap` + private aggregate device с `.mutedWhenTapped`) для активных выходных аудиопроцессов без пробуждения Apple Music (`rcd`) и без блокировки Main Thread.
+- **Ложный звук `Glass` при запуске и переключении `enabled` (`AppDelegate.swift`, `DictationController+SessionLifecycle.swift`)**: `SoundFeedback.stop()` вызывается строго при отмене активной записи (`wasDictating == true`), подписка `$enabled` использует `.dropFirst().removeDuplicates()`.
+- **Надёжность `Gemini Polish` (`ASREngine.swift`, `CloudASRError.swift`)**: фиксированный 4-секундный таймаут заменён адаптивным `6–16 с` от длины текста, добавлен jittered backoff на `503`, fallback на модель `gemini-2.5-flash-lite` и понятная диагностика `FAILED_PRECONDITION` («Проверьте VPN / регион Gemini»).
+- **Автоопределение языка Whisper (`ASREngine.swift`)**: исправлена передача `-l auto` вместо `-l ru` при настройке языка `.auto`.
+- **Буфер обмена и модификаторы (`TextInjector.swift`, `DictationFocusTarget.swift`)**: переход на `.privateState` во всех `CGEventSource`, корректная очистка изначально пустого буфера после вставки (`clearContents()`), пакетная запись `writeObjects(items)` и `AXUIElementSetMessagingTimeout(..., 1.0)` против зависания Chrome/Electron.
+- **Энергопотребление и память (`StatusBarController.swift`, `WindowManager.swift`, `CodeLexiconNormalizer.swift`, `AppLogger.swift`, `VoiceActivityDetector.swift`)**: удалён 1-секундный таймер (обновление событийное), закрыта утечка observer'ов в `WindowManager`, предкомпилированы `NSRegularExpression` и отделено диагностическое событие VAD от `error_code`.
+
+### Added
+- **Тёплый `whisper-server` (`LocalWhisperServerManager.swift`, `scripts/build_dmg.sh`)**: фоновый прогрев и удержание модели в памяти GPU на `127.0.0.1` с автовыгрузкой через 5 минут простоя или при сне Mac (и прозрачным fallback на `whisper-cli`), автономная упаковка `whisper-server` в бандл.
+- **Личный словарь терминов (`AppSettings.swift`, `SettingsView.swift`, `CodeLexiconNormalizer.swift`)**: поле «Личный словарь терминов» в Настройках — передаётся в Whisper `--prompt`, Gemini Polish и постнормализацию.
+- **Единый экземпляр и стабильная подпись (`scripts/build_dmg.sh`)**: добавлены `LSMultipleInstancesProhibited = true`, `NSAudioCaptureUsageDescription` и подпись сертификатом `Apple Development` (с fallback на ad-hoc).
+
 ## [2.4.3] - 2026-11-27
 
 > **Патч-релиз 2.4.3**: комплексное исправление стабильности по аудиту боевых логов и кода — безопасная ротация `AppLogger`, сохранение 10-минутных записей Whisper, починка `ModelDownloadManager` и вёрстки `HistoryWindow`, усиление `Polish` (`maxOutputTokens: 4096`, `thinkingLevel: minimal`), автономная упаковка `whisper-cli` в DMG и многопоточная HTTP `Range`-загрузка моделей (`6x`). Все 228 тестов пройдены (`swift test`, 0 failures).

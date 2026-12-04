@@ -368,6 +368,14 @@ final class CloudASR {
             }
         }
 
+        let customTerms = settings.parsedGlossaryTerms
+        let customTermRule: String
+        if customTerms.isEmpty {
+            customTermRule = ""
+        } else {
+            customTermRule = "\n        8. Preferred custom terms and exact spelling: \(customTerms.joined(separator: ", ")). Preserve these exact spellings when dictated or phonetically approximated."
+        }
+
         let promptText = """
         You are an elite code and terminal text formatter for a developer (vibe coder).
         Format and punctuate this dictated text:
@@ -377,7 +385,7 @@ final class CloudASR {
         4. If technical terms or code were phonetically transcribed in Russian Cyrillic (e.g. 'нпм ран билд', 'гит статус шорт', 'хэндл клик', 'сайдбар'), CONVERT them to proper English code (e.g. 'npm run build', 'git status --short', 'handleClick', 'Sidebar').
         5. \(languageRule) Preserve developer anglicisms naturally (запушь в origin main, закоммить, задеплой, мердж реквест).
         6. Remove vocal filler sounds (ээ, мм, ну).
-        7. Output ONLY the polished text. No explanations, no markdown fences, no quotes.
+        7. Output ONLY the polished text. No explanations, no markdown fences, no quotes.\(customTermRule)
 
         Text:
         \(text)
@@ -401,18 +409,72 @@ final class CloudASR {
         ]
 
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return .failure(.emptySpeech) }
+        let timeout = Self.polishTimeoutInterval(forCharacterCount: text.count)
+
+        let primaryResult = await sendPolish(
+            model: Self.polishPrimaryModel,
+            body: body,
+            apiKey: apiKey,
+            timeoutInterval: timeout
+        )
+        if case .success = primaryResult {
+            return primaryResult
+        }
+        if case .failure(let err) = primaryResult,
+           Self.shouldFallbackPolishModel(after: err) {
+            AppLogger.shared.logPipeline(
+                stage: "polish",
+                code: err.logCode,
+                action: "fallback_model",
+                reason: "model=\(Self.polishFallbackModel)"
+            )
+            return await sendPolish(
+                model: Self.polishFallbackModel,
+                body: body,
+                apiKey: apiKey,
+                timeoutInterval: timeout
+            )
+        }
+        return primaryResult
+    }
+
+    static let polishPrimaryModel = "gemini-3.1-flash-lite"
+    static let polishFallbackModel = "gemini-2.5-flash-lite"
+
+    static func polishTimeoutInterval(forCharacterCount count: Int) -> TimeInterval {
+        min(16.0, max(6.0, 5.0 + Double(max(0, count)) / 100.0))
+    }
+
+    static func shouldFallbackPolishModel(after error: CloudASRError) -> Bool {
+        switch error {
+        case .timeout, .rateLimited:
+            return true
+        case .serverError(let status):
+            return status == 503 || status == 500 || status == 502 || status == 404
+        default:
+            return false
+        }
+    }
+
+    private func sendPolish(
+        model: String,
+        body: Data,
+        apiKey: String,
+        timeoutInterval: TimeInterval
+    ) async -> Result<String, CloudASRError> {
         // Этап 0: ключ только в заголовке x-goog-api-key (аналогия с Bearer),
         // никогда в query URL — URL без секрета безопасно логировать.
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent") else { return .failure(.emptySpeech) }
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            return .failure(.emptySpeech)
+        }
 
         var req = SecretStore.geminiRequest(url: url, apiKey: apiKey)
         req.httpMethod = "POST"
         req.httpBody = body
-        req.timeoutInterval = 4
+        req.timeoutInterval = timeoutInterval
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         // At most one extra send (timeout, dropped connection, or HTTP 503).
-        // The caller keeps the raw transcript; this path never loops.
         return await polishRequest(req, allowRetry: true)
     }
 
@@ -431,8 +493,15 @@ final class CloudASR {
             guard http.statusCode == 200 else {
                 // Gate 2.5: single typed mapping for non-200 statuses.
                 // Status code only — never the response body.
-                let typed = CloudASRError.from(status: http.statusCode)
+                let apiStatus = Self.extractGeminiErrorStatus(from: data)
+                let typed: CloudASRError
+                if http.statusCode == 400 && apiStatus == "FAILED_PRECONDITION" {
+                    typed = .geminiPreconditionFailed
+                } else {
+                    typed = CloudASRError.from(status: http.statusCode)
+                }
                 if Self.polishShouldRetry(error: typed, allowRetry: allowRetry) {
+                    let jitterNs = UInt64.random(in: 350_000_000...650_000_000)
                     AppLogger.shared.logPipeline(
                         stage: "polish",
                         code: typed.logCode,
@@ -440,13 +509,12 @@ final class CloudASR {
                         reason: "status=503"
                     )
                     do {
-                        try await Task.sleep(nanoseconds: 500_000_000)
+                        try await Task.sleep(nanoseconds: jitterNs)
                     } catch {
                         return .failure(.cancelled)
                     }
                     return await polishRequest(req, allowRetry: false)
                 }
-                let apiStatus = Self.extractGeminiErrorStatus(from: data)
                 let reason = apiStatus.map { "\(typed.logReason) api_status=\($0)" } ?? typed.logReason
                 AppLogger.shared.logPipeline(
                     stage: "polish",
@@ -563,6 +631,14 @@ final class CloudASR {
         return nil
     }
 
+    static func localWhisperLanguageArgument(for language: ASRLanguage) -> String {
+        switch language {
+        case .auto: return "auto"
+        case .ru:   return "ru"
+        case .en:   return "en"
+        }
+    }
+
     private func transcribeWithLocalWhisperTyped(audio: Data) async -> Result<String, CloudASRError> {
         guard let modelPath = ModelDownloadManager.shared.activeModelPath else {
             AppLogger.shared.logPipeline(
@@ -574,7 +650,24 @@ final class CloudASR {
             return .failure(.missingModel)
         }
 
-        // Find whisper-cli executable (bundled self-contained path first, then Homebrew)
+        let lang = Self.localWhisperLanguageArgument(for: settings.language)
+        let baseCodingPrompt = "npm run build, Sidebar.tsx, handleClick, git status --short, docker compose up -d, .env, origin main, cargo, npx, API, JSON, URL, camelCase, snake_case, TypeScript, React, Python, commit, deploy"
+        let customTerms = settings.parsedGlossaryTerms
+        let codingPrompt = CodeLexiconNormalizer.combinedWhisperPrompt(basePrompt: baseCodingPrompt, customTerms: customTerms)
+        let shouldTranslate = (settings.aiPromptMode != .off) && (settings.whisperModelFlavor.supportsTranslation)
+
+        // Fast path: warm loopback whisper-server keeps Metal kernels & model resident (~0.5-1.0s).
+        if let warmResult = await LocalWhisperServerManager.shared.transcribe(
+            audio: audio,
+            modelPath: modelPath,
+            language: lang,
+            prompt: codingPrompt,
+            translate: shouldTranslate
+        ) {
+            return warmResult
+        }
+
+        // Fallback path: find whisper-cli executable (bundled self-contained path first, then Homebrew)
         let resourceURL = Bundle.main.resourceURL
         let possibleBins = [
             resourceURL?.appendingPathComponent("whisper/whisper-cli").path,
@@ -606,11 +699,6 @@ final class CloudASR {
             return .failure(.emptySpeech)
         }
         defer { try? FileManager.default.removeItem(at: tmpWav) }
-
-        let lang = settings.language == .en ? "en" : "ru"
-        let codingPrompt = "npm run build, Sidebar.tsx, handleClick, git status --short, docker compose up -d, .env, origin main, cargo, npx, API, JSON, URL, camelCase, snake_case, TypeScript, React, Python, commit, deploy"
-
-        let shouldTranslate = (settings.aiPromptMode != .off) && (settings.whisperModelFlavor.supportsTranslation)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: whisperBin)
@@ -735,7 +823,7 @@ final class CloudASR {
         if !rawResult.isEmpty {
             // Gate 2.3: same lexicon normalization as every other engine —
             // also strips YouTube hallucination lines.
-            let normalized = CodeLexiconNormalizer.normalize(rawResult)
+            let normalized = CodeLexiconNormalizer.normalize(rawResult, customTerms: customTerms)
             if normalized.isEmpty {
                 AppLogger.shared.logPipeline(
                     stage: "whisper",
@@ -798,6 +886,11 @@ final class CloudASR {
             }
         }
 
+        let customTerms = settings.parsedGlossaryTerms
+        let customGlossaryRule = customTerms.isEmpty
+            ? ""
+            : "\n        4. Preferred custom terms and exact spelling: \(customTerms.joined(separator: ", "))."
+
         // System prompt for code-aware dictation & punctuation
         let promptText = """
         You are a high-precision speech-to-text transcriber for a programmer.
@@ -805,7 +898,7 @@ final class CloudASR {
         Rules:
         1. Output ONLY the raw transcribed text. Do NOT include markdown code fences, notes, explanations, or quotes.
         2. Preserve code elements, programming syntax, variable names (camelCase, snake_case), slashes in file paths (e.g. /usr/bin, src/app.ts), and punctuation naturally.
-        3. \(languageRule)
+        3. \(languageRule)\(customGlossaryRule)
         """
 
         let audioBase64 = audio.base64EncodedString()
@@ -881,7 +974,7 @@ final class CloudASR {
 
                         if let cleaned = extractedText?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty {
                             // Gate 2.3: same lexicon normalization as every other engine.
-                            let normalized = CodeLexiconNormalizer.normalize(cleaned)
+                            let normalized = CodeLexiconNormalizer.normalize(cleaned, customTerms: customTerms)
                             NSLog("[SingAR] ✅ cloudTranscribe: SUCCESS model=%@ len=%d (%dms)", modelName, normalized.count, elapsed)
                             return normalized.isEmpty ? .failure(.emptySpeech) : .success(normalized)
                         } else {
@@ -956,7 +1049,10 @@ final class CloudASR {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let text = json["text"] as? String {
                 // Gate 2.3: same lexicon normalization as every other engine.
-                let normalized = CodeLexiconNormalizer.normalize(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                let normalized = CodeLexiconNormalizer.normalize(
+                    text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    customTerms: settings.parsedGlossaryTerms
+                )
                 return normalized.isEmpty ? .failure(.emptySpeech) : .success(normalized)
             }
             return .failure(.emptySpeech)
@@ -1003,9 +1099,17 @@ final class CloudASR {
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n".data(using: .utf8)!)
 
-        let lang = settings.language == .en ? "en" : "ru"
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"language\"\r\n\r\n\(lang)\r\n".data(using: .utf8)!)
+        let customTerms = settings.parsedGlossaryTerms
+        if !customTerms.isEmpty {
+            let promptValue = customTerms.joined(separator: ", ")
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"prompt\"\r\n\r\n\(promptValue)\r\n".data(using: .utf8)!)
+        }
+        if settings.language != .auto {
+            let lang = Self.localWhisperLanguageArgument(for: settings.language)
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"language\"\r\n\r\n\(lang)\r\n".data(using: .utf8)!)
+        }
 
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
@@ -1025,7 +1129,10 @@ final class CloudASR {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let text = json["text"] as? String {
                 // Gate 2.3: same lexicon normalization as every other engine.
-                let normalized = CodeLexiconNormalizer.normalize(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                let normalized = CodeLexiconNormalizer.normalize(
+                    text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    customTerms: settings.parsedGlossaryTerms
+                )
                 NSLog("[SingAR] ✅ groqWhisper: SUCCESS len=%d (%dms)", normalized.count, elapsed)
                 return normalized.isEmpty ? .failure(.emptySpeech) : .success(normalized)
             }

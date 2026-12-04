@@ -111,16 +111,23 @@ enum CodeLexiconNormalizer {
         options: []
     )
 
+    private static let compiledReplacements: [(regex: NSRegularExpression, template: String)] = replacements.compactMap { entry in
+        guard let regex = try? NSRegularExpression(pattern: entry.pattern) else { return nil }
+        return (regex, entry.template)
+    }
+
+    private static let compiledStandaloneHallucinationRegexes: [NSRegularExpression] = standaloneHallucinationPatterns.compactMap {
+        try? NSRegularExpression(pattern: $0)
+    }
+
     /// Checks if a single standalone line is a known Whisper hallucination artifact.
     static func isHallucinationLine(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
-        for pattern in standaloneHallucinationPatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(trimmed.startIndex..., in: trimmed)
-                if regex.firstMatch(in: trimmed, options: [], range: range) != nil {
-                    return true
-                }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        for regex in compiledStandaloneHallucinationRegexes {
+            if regex.firstMatch(in: trimmed, options: [], range: range) != nil {
+                return true
             }
         }
         return false
@@ -171,18 +178,41 @@ enum CodeLexiconNormalizer {
         return trimmed
     }
 
-    static func normalize(_ input: String) -> String {
+    static func normalize(_ input: String, customTerms: [String] = []) -> String {
         guard !input.isEmpty else { return "" }
         let cleaned = cleanHallucinations(input)
         guard !cleaned.isEmpty else { return "" }
 
         var result = cleaned
-        for (pattern, template) in replacements {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
+        for (regex, template) in compiledReplacements {
+            let range = NSRange(result.startIndex..., in: result)
+            result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: template)
+        }
+        if !customTerms.isEmpty {
+            result = applyCustomGlossary(result, terms: customTerms)
+        }
+        return result
+    }
+
+    static func applyCustomGlossary(_ input: String, terms: [String]) -> String {
+        guard !input.isEmpty, !terms.isEmpty else { return input }
+        var result = input
+        for term in terms {
+            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 3 else { continue }
+            let escaped = NSRegularExpression.escapedPattern(for: trimmed)
+            let pattern = "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
                 let range = NSRange(result.startIndex..., in: result)
+                let template = NSRegularExpression.escapedTemplate(for: trimmed)
                 result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: template)
             }
         }
         return result
+    }
+
+    static func combinedWhisperPrompt(basePrompt: String, customTerms: [String]) -> String {
+        guard !customTerms.isEmpty else { return basePrompt }
+        return "\(basePrompt), \(customTerms.joined(separator: ", "))"
     }
 }

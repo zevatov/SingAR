@@ -114,4 +114,15 @@ final class CodeLexiconNormalizerTests: XCTestCase {
             "Автором перевода была Вадимова"
         )
     }
+
+    func testCustomGlossaryNormalizationAndPromptBuilding() {
+        let terms = AppSettings.parseGlossaryTerms(from: "SingAR, m-tovik, M-tovik; ReTypeR\nX")
+        XCTAssertEqual(terms, ["SingAR", "m-tovik", "ReTypeR"])
+
+        let normalized = CodeLexiconNormalizer.normalize("открой singar и m-tovik и retyper", customTerms: terms)
+        XCTAssertEqual(normalized, "открой SingAR и m-tovik и ReTypeR")
+
+        let combined = CodeLexiconNormalizer.combinedWhisperPrompt(basePrompt: "base", customTerms: ["SingAR", "ReTypeR"])
+        XCTAssertEqual(combined, "base, SingAR, ReTypeR")
+    }
 }

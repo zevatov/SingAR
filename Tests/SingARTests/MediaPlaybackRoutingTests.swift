@@ -147,7 +147,21 @@ final class MediaPlaybackRoutingTests: XCTestCase {
         let coreResume = MediaPlaybackRouting.resumePlan(paused: corePlan)
         XCTAssertEqual(coreResume, .none)
         XCTAssertFalse(coreResume.sendsPlay)
+        XCTAssertFalse(coreResume.unmutesProcessTap)
         XCTAssertEqual(coreResume.resumeSource, .none)
+
+        // When Process Tap is available for non-Music/Spotify CoreAudio players (e.g. Yandex Music / browser)
+        var coreWithTap = MediaPlaybackRouting.Snapshot.silent
+        coreWithTap.coreAudioPlaying = true
+        coreWithTap.processTapAvailable = true
+        let tapPlan = MediaPlaybackRouting.pausePlan(from: coreWithTap, pausedPID: 77)
+        XCTAssertTrue(tapPlan.touchesAnything)
+        XCTAssertTrue(tapPlan.processTap)
+        XCTAssertEqual(tapPlan.pausedSource, .processTap)
+        let tapResume = MediaPlaybackRouting.resumePlan(paused: tapPlan)
+        XCTAssertFalse(tapResume.sendsPlay, "Process Tap unmute must never send AppleScript/MediaRemote Play")
+        XCTAssertTrue(tapResume.unmutesProcessTap)
+        XCTAssertEqual(tapResume.resumeSource, .processTap)
     }
 }
 

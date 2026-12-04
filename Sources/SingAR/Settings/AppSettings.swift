@@ -191,6 +191,7 @@ final class AppSettings: ObservableObject {
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let whisperModelFlavor = "whisperModelFlavor"
         static let aiPromptMode       = "aiPromptMode"
+        static let customGlossary     = "customGlossary"
     }
 
     // MARK: Bool toggles
@@ -249,9 +250,32 @@ final class AppSettings: ObservableObject {
     @Published var aiPromptMode: AIPromptMode {
         didSet { defaults.set(aiPromptMode.rawValue, forKey: Key.aiPromptMode) }
     }
+    @Published var customGlossary: String {
+        didSet { defaults.set(customGlossary, forKey: Key.customGlossary) }
+    }
 
-    private init() {
-        defaults.register(defaults: [
+    var parsedGlossaryTerms: [String] {
+        Self.parseGlossaryTerms(from: customGlossary)
+    }
+
+    static func parseGlossaryTerms(from raw: String, limit: Int = 50) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        let separators = CharacterSet(charactersIn: ",;\n\r")
+        for piece in raw.components(separatedBy: separators) {
+            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else { continue }
+            let key = trimmed.lowercased()
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            result.append(trimmed)
+            if result.count >= limit { break }
+        }
+        return result
+    }
+
+    static func defaultValuesDictionary() -> [String: Any] {
+        [
             Key.enabled:         true,
             Key.mode:            DictationMode.toggle.rawValue,
             Key.hotkey:          HotkeyChoice.rightOption.rawValue,
@@ -261,15 +285,20 @@ final class AppSettings: ObservableObject {
             Key.liveDraftMode:   LiveDraftDisplayMode.hudOnly.rawValue,
             Key.playSoundEffects: true,
             Key.pauseMedia:      true,
-            Key.cloudCleanup:    true,
-            Key.cloudModel:      CloudModel.gemini35Transcribe.rawValue,
+            Key.cloudCleanup:    false,
+            Key.cloudModel:      CloudModel.localWhisperTurbo.rawValue,
             Key.language:        ASRLanguage.auto.rawValue,
-            Key.launchAtLogin:   false,
-            Key.stopOnFocusLoss: true,
+            Key.launchAtLogin:   true,
+            Key.stopOnFocusLoss: false,
             Key.hasCompletedOnboarding: false,
             Key.whisperModelFlavor: WhisperModelFlavor.turbo.rawValue,
             Key.aiPromptMode:       AIPromptMode.off.rawValue,
-        ])
+            Key.customGlossary:     "",
+        ]
+    }
+
+    private init() {
+        defaults.register(defaults: Self.defaultValuesDictionary())
 
         self.enabled = defaults.bool(forKey: Key.enabled)
         self.autoPunctuation = defaults.bool(forKey: Key.autoPunctuation)
@@ -277,18 +306,19 @@ final class AppSettings: ObservableObject {
         self.livePartials = defaults.bool(forKey: Key.livePartials)
         self.playSoundEffects = defaults.object(forKey: Key.playSoundEffects) as? Bool ?? true
         self.pauseMedia = defaults.bool(forKey: Key.pauseMedia)
-        self.launchAtLogin = defaults.bool(forKey: Key.launchAtLogin)
-        self.stopOnFocusLoss = defaults.object(forKey: Key.stopOnFocusLoss) as? Bool ?? true
-        self.cloudCleanup = defaults.object(forKey: Key.cloudCleanup) as? Bool ?? true
+        self.launchAtLogin = defaults.object(forKey: Key.launchAtLogin) as? Bool ?? true
+        self.stopOnFocusLoss = defaults.object(forKey: Key.stopOnFocusLoss) as? Bool ?? false
+        self.cloudCleanup = defaults.object(forKey: Key.cloudCleanup) as? Bool ?? false
         self.hasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
 
         self.mode = DictationMode(rawValue: defaults.string(forKey: Key.mode) ?? "") ?? .toggle
         self.hotkey = HotkeyChoice(rawValue: defaults.string(forKey: Key.hotkey) ?? "") ?? .rightOption
-        self.cloudModel = CloudModel(rawValue: defaults.string(forKey: Key.cloudModel) ?? "") ?? .gemini35Transcribe
+        self.cloudModel = CloudModel(rawValue: defaults.string(forKey: Key.cloudModel) ?? "") ?? .localWhisperTurbo
         self.language = ASRLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .auto
         self.liveDraftMode = LiveDraftDisplayMode(rawValue: defaults.string(forKey: Key.liveDraftMode) ?? "") ?? .hudOnly
         self.whisperModelFlavor = WhisperModelFlavor(rawValue: defaults.string(forKey: Key.whisperModelFlavor) ?? "") ?? .turbo
         self.aiPromptMode = AIPromptMode(rawValue: defaults.string(forKey: Key.aiPromptMode) ?? "") ?? .off
+        self.customGlossary = defaults.string(forKey: Key.customGlossary) ?? ""
     }
 
 }

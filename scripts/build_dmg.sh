@@ -119,7 +119,7 @@ if [ -f "$ROOT/scripts/dmg_assets/icon.icns" ]; then
     cp "$ROOT/scripts/dmg_assets/icon.icns" "$APP_PATH/Contents/Resources/AppIcon.icns"
 fi
 
-# --- Optional self-contained whisper-cli + dylibs bundling (Apple Silicon / Homebrew) ---
+# --- Optional self-contained whisper-cli + whisper-server + dylibs bundling (Apple Silicon / Homebrew) ---
 WHISPER_CLI_SRC=""
 if [ -x "/opt/homebrew/bin/whisper-cli" ]; then
     WHISPER_CLI_SRC="/opt/homebrew/bin/whisper-cli"
@@ -127,12 +127,26 @@ elif [ -x "/usr/local/bin/whisper-cli" ]; then
     WHISPER_CLI_SRC="/usr/local/bin/whisper-cli"
 fi
 
-if [ -n "$WHISPER_CLI_SRC" ]; then
+WHISPER_SERVER_SRC=""
+if [ -x "/opt/homebrew/bin/whisper-server" ]; then
+    WHISPER_SERVER_SRC="/opt/homebrew/bin/whisper-server"
+elif [ -x "/usr/local/bin/whisper-server" ]; then
+    WHISPER_SERVER_SRC="/usr/local/bin/whisper-server"
+fi
+
+if [ -n "$WHISPER_CLI_SRC" ] || [ -n "$WHISPER_SERVER_SRC" ]; then
     WHISPER_DST="$APP_PATH/Contents/Resources/whisper"
     mkdir -p "$WHISPER_DST"
-    echo "==> Bundling self-contained whisper-cli from $WHISPER_CLI_SRC..."
-    cp -L "$WHISPER_CLI_SRC" "$WHISPER_DST/whisper-cli"
-    chmod 755 "$WHISPER_DST/whisper-cli"
+    if [ -n "$WHISPER_CLI_SRC" ]; then
+        echo "==> Bundling self-contained whisper-cli from $WHISPER_CLI_SRC..."
+        cp -L "$WHISPER_CLI_SRC" "$WHISPER_DST/whisper-cli"
+        chmod 755 "$WHISPER_DST/whisper-cli"
+    fi
+    if [ -n "$WHISPER_SERVER_SRC" ]; then
+        echo "==> Bundling self-contained whisper-server from $WHISPER_SERVER_SRC..."
+        cp -L "$WHISPER_SERVER_SRC" "$WHISPER_DST/whisper-server"
+        chmod 755 "$WHISPER_DST/whisper-server"
+    fi
 
     # Copy required shared libraries and ggml backend plugins
     for lib in \
@@ -161,8 +175,11 @@ if [ -n "$WHISPER_CLI_SRC" ]; then
     done
 
     # Rewrite Homebrew paths to @loader_path / @executable_path so the app works without Homebrew
-    install_name_tool -add_rpath "@executable_path" "$WHISPER_DST/whisper-cli" 2>/dev/null || true
-    for bin in "$WHISPER_DST"/whisper-cli "$WHISPER_DST"/*.dylib "$WHISPER_DST"/*.so; do
+    for exe in "$WHISPER_DST/whisper-cli" "$WHISPER_DST/whisper-server"; do
+        [ -f "$exe" ] || continue
+        install_name_tool -add_rpath "@executable_path" "$exe" 2>/dev/null || true
+    done
+    for bin in "$WHISPER_DST"/whisper-cli "$WHISPER_DST"/whisper-server "$WHISPER_DST"/*.dylib "$WHISPER_DST"/*.so; do
         [ -f "$bin" ] || continue
         if [[ "$bin" == *.dylib ]]; then
             install_name_tool -id "@rpath/$(basename "$bin")" "$bin" 2>/dev/null || true
@@ -179,7 +196,7 @@ if [ -n "$WHISPER_CLI_SRC" ]; then
     echo "==> Bundled whisper files:"
     ls -lh "$WHISPER_DST"
 else
-    echo "WARNING: whisper-cli not found on build host; local Whisper will require Homebrew whisper-cpp on target Mac." >&2
+    echo "WARNING: whisper-cli / whisper-server not found on build host; local Whisper will require Homebrew whisper-cpp on target Mac." >&2
 fi
 
 # Create Info.plist with interpolated version (single source: $VERSION)
@@ -212,12 +229,16 @@ cat << EOF > "$APP_PATH/Contents/Info.plist"
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>SingAR требует доступ к микрофону для записи речи и голосовой диктовки.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>SingAR использует распознавание речи для транскрипции вашего голоса в текст.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>SingAR требует доступ для автоматической вставки распознанного текста.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>SingAR временно приглушает звук плееров и браузеров только на время голосовой диктовки.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
@@ -227,15 +248,34 @@ EOF
 echo "==> Cleaning extended attributes..."
 xattr -cr "$APP_PATH" 2>/dev/null || true
 
-echo "==> Signing the bundle (ad-hoc GitHub path: no Developer ID / notarization per owner)..."
-echo "    NOTE: --timestamp omitted intentionally (Developer ID only, not applicable to ad-hoc '-')."
-if [ -d "$APP_PATH/Contents/Resources/whisper" ]; then
-    for nested in "$APP_PATH/Contents/Resources/whisper"/*.dylib "$APP_PATH/Contents/Resources/whisper"/*.so "$APP_PATH/Contents/Resources/whisper/whisper-cli"; do
-        [ -f "$nested" ] || continue
-        codesign --force --sign - "$nested"
-    done
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+    if security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
+        SIGN_IDENTITY="Apple Development"
+    else
+        SIGN_IDENTITY="-"
+    fi
 fi
-codesign --force --sign - --identifier "com.singar.app" --requirement '=designated => identifier "com.singar.app"' --entitlements "$ENTITLEMENTS" --options runtime "$APP_PATH"
+
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    echo "==> Signing the bundle (ad-hoc fallback; no Apple Development certificate on keychain)..."
+    if [ -d "$APP_PATH/Contents/Resources/whisper" ]; then
+        for nested in "$APP_PATH/Contents/Resources/whisper"/*.dylib "$APP_PATH/Contents/Resources/whisper"/*.so "$APP_PATH/Contents/Resources/whisper/whisper-cli" "$APP_PATH/Contents/Resources/whisper/whisper-server"; do
+            [ -f "$nested" ] || continue
+            codesign --force --sign - "$nested"
+        done
+    fi
+    codesign --force --sign - --identifier "com.singar.app" --requirement '=designated => identifier "com.singar.app"' --entitlements "$ENTITLEMENTS" --options runtime "$APP_PATH"
+else
+    echo "==> Signing the bundle with $SIGN_IDENTITY (hardened runtime)..."
+    if [ -d "$APP_PATH/Contents/Resources/whisper" ]; then
+        for nested in "$APP_PATH/Contents/Resources/whisper"/*.dylib "$APP_PATH/Contents/Resources/whisper"/*.so "$APP_PATH/Contents/Resources/whisper/whisper-cli" "$APP_PATH/Contents/Resources/whisper/whisper-server"; do
+            [ -f "$nested" ] || continue
+            codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$nested"
+        done
+    fi
+    codesign --force --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" --options runtime --timestamp=none "$APP_PATH"
+fi
 
 echo "==> Verifying signature (fatal)..."
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
