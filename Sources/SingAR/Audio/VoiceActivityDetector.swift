@@ -69,11 +69,18 @@ final class VoiceActivityDetector {
     private var silenceAccumulator: TimeInterval = 0
     private var hangoverRemaining: TimeInterval = 0
     private var bufferCount = 0
+    /// Minimum RMS/peak needed to consider a recording non-silent for offline Whisper
+    /// (protects quiet speech / low-gain mics from being dropped before Whisper's own VAD).
+    static let signalFloorRms: Float = 0.0015
+    static let signalFloorPeak: Float = 0.005
+
     /// PCM frames seen since `reset()`. Diagnostic only — not an input to
     /// `hasSpoken` or the silence threshold.
     private var capturedFrameCount = 0
     /// PCM frames whose buffer RMS was at or above `silenceThreshold`.
     private var speechFrameCount = 0
+    private var maxBufferRms: Float = 0
+    private var maxSamplePeak: Float = 0
     /// Этап 2: once-per-segment end-of-speech. Set on speech, consumed on the
     /// first silence-threshold crossing — a 5 s pause fires exactly once, not
     /// every 0.6 s. Cleared by speech or `reset()`.
@@ -89,6 +96,15 @@ final class VoiceActivityDetector {
     var diagnosticCapturedFrames: Int { withLock { capturedFrameCount } }
     var diagnosticSpeechFrames: Int { withLock { speechFrameCount } }
     var diagnosticSilenceThreshold: Float { silenceThreshold }
+    var diagnosticMaxRms: Float { withLock { maxBufferRms } }
+    var diagnosticMaxPeak: Float { withLock { maxSamplePeak } }
+
+    /// True if the mic delivered non-trivial audio energy (above flat digital silence / muted hardware).
+    var hasAnySignal: Bool {
+        withLock {
+            maxBufferRms >= Self.signalFloorRms || maxSamplePeak >= Self.signalFloorPeak
+        }
+    }
 
     func reset() {
         withLock {
@@ -100,6 +116,8 @@ final class VoiceActivityDetector {
             bufferCount = 0
             capturedFrameCount = 0
             speechFrameCount = 0
+            maxBufferRms = 0
+            maxSamplePeak = 0
             endOfSpeechFired = false
         }
     }
@@ -109,15 +127,19 @@ final class VoiceActivityDetector {
     func logSessionDiagnostic() {
         let frames: Int
         let speech: Int
+        let maxRms: Float
+        let maxPeak: Float
         let threshold: Float
-        (frames, speech, threshold) = withLock {
-            (capturedFrameCount, speechFrameCount, silenceThreshold)
+        (frames, speech, maxRms, maxPeak, threshold) = withLock {
+            (capturedFrameCount, speechFrameCount, maxBufferRms, maxSamplePeak, silenceThreshold)
         }
-        Self.emitDiagnostic(frames: frames, speech: speech, threshold: threshold)
+        Self.emitDiagnostic(frames: frames, speech: speech, maxRms: maxRms, maxPeak: maxPeak, threshold: threshold)
     }
 
-    private static func emitDiagnostic(frames: Int, speech: Int, threshold: Float) {
-        AppLogger.shared.log("stage=vad info=diagnostic reason=frames=\(frames) speech=\(speech) threshold=\(String(format: "%.3f", threshold))")
+    private static func emitDiagnostic(frames: Int, speech: Int, maxRms: Float, maxPeak: Float, threshold: Float) {
+        AppLogger.shared.log(
+            "stage=vad info=diagnostic reason=frames=\(frames) speech=\(speech) max_rms=\(String(format: "%.4f", maxRms)) max_peak=\(String(format: "%.4f", maxPeak)) threshold=\(String(format: "%.3f", threshold))"
+        )
     }
 
     func feed(_ buffer: AVAudioPCMBuffer) {
@@ -130,9 +152,12 @@ final class VoiceActivityDetector {
         let sampleRate = buffer.format.sampleRate
         let dt = Double(frames) / sampleRate
 
-        // RMS energy over the buffer (no shared state touched).
+        // RMS energy and sample peak over the buffer (no shared state touched).
         var sum: Float = 0
+        var bufferPeak: Float = 0
         for s in samples {
+            let absS = abs(s)
+            if absS > bufferPeak { bufferPeak = absS }
             sum += s * s
         }
         let rms = sqrt(sum / Float(frames))
@@ -150,6 +175,8 @@ final class VoiceActivityDetector {
             bufferCount += 1
             let count = bufferCount
             capturedFrameCount += frames
+            if rms > maxBufferRms { maxBufferRms = rms }
+            if bufferPeak > maxSamplePeak { maxSamplePeak = bufferPeak }
             if rms >= silenceThreshold {
                 speechFrameCount += frames
             }

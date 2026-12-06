@@ -61,6 +61,8 @@ final class HotkeyManager {
     private let onActivate: () -> Void
     private let onDeactivate: () -> Void
     private let onCancel: () -> Void
+    /// Invoked when the trigger key is pressed while SingAR is paused (`settings.enabled == false`).
+    var onDisabledTrigger: (() -> Void)?
     /// Extra gate: Esc must also cancel while finalization is still in flight.
     var canCancel: () -> Bool = { false }
     private let settings = AppSettings.shared
@@ -162,9 +164,13 @@ final class HotkeyManager {
             if flagSet && !triggerFlagWasSet {
                 NSLog("[SingAR] trigger DOWN — starting dictation")
                 triggerFlagWasSet = true
-                if !dictating && settings.enabled {
-                    dictating = true
-                    onActivate()
+                if !dictating {
+                    if settings.enabled {
+                        dictating = true
+                        onActivate()
+                    } else {
+                        onDisabledTrigger?()
+                    }
                 }
             } else if !flagSet && triggerFlagWasSet {
                 NSLog("[SingAR] trigger UP — stopping dictation")
@@ -178,7 +184,10 @@ final class HotkeyManager {
             if flagSet && !triggerFlagWasSet {
                 triggerFlagWasSet = true
                 if !dictating {
-                    guard settings.enabled else { return }
+                    guard settings.enabled else {
+                        onDisabledTrigger?()
+                        return
+                    }
                 }
                 dictating.toggle()
                 NSLog("[SingAR] trigger press — dictating=\(dictating)")

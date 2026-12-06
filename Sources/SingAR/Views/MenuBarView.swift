@@ -174,7 +174,12 @@ struct MenuBarView: View {
                     Spacer()
                     Menu {
                         ForEach(CloudModel.allCases, id: \.self) { m in
-                            Button(m.title) { settings.cloudModel = m }
+                            if m.isTemporarilyDisabled {
+                                Button("\(m.title) — \(CloudModel.temporaryDisableReason)") {}
+                                    .disabled(true)
+                            } else {
+                                Button(m.title) { settings.cloudModel = m }
+                            }
                         }
                     } label: {
                         Text(shortEngineTitle(settings.cloudModel))

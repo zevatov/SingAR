@@ -30,6 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         hotkey.canCancel = { [weak self] in self?.dictation.canCancel ?? false }
+        hotkey.onDisabledTrigger = { [weak self] in
+            self?.dictation.showPausedFeedback()
+        }
+
+        let settings = AppSettings.shared
+        AppLogger.shared.log("⚙️ Launch config: enabled=\(settings.enabled) engine=\(settings.cloudModel.rawValue) flavor=\(settings.whisperModelFlavor.rawValue) hotkey=\(settings.hotkey.rawValue) mode=\(settings.mode.rawValue)")
 
         // Reset hotkey state if text focus is lost
         dictation.onFocusLost = { [weak self] in

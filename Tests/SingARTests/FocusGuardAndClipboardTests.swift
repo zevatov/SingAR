@@ -86,7 +86,7 @@ final class FocusGuardAndClipboardTests: XCTestCase {
     }
 
     func testAppVersionMatchesCurrent() {
-        XCTAssertEqual(AppVersion.current, "2.5.0")
+        XCTAssertEqual(AppVersion.current, "2.5.2")
     }
 
     func testRestorePasteboardClearsWhenOriginallyEmptyAndRestoresMultipleItems() {

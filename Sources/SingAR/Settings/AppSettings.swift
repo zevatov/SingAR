@@ -42,6 +42,12 @@ enum CloudModel: String, CaseIterable, MenuTitled {
     case groqWhisper        = "groq/whisper-large-v3"            // Ultra-speed ~300ms
     case localOnly          = "local/apple-speech"               // Offline on-device Apple Speech
 
+    var isTemporarilyDisabled: Bool {
+        self != .localWhisperTurbo
+    }
+
+    static let temporaryDisableReason = "Отключено из-за нестабильности"
+
     var title: String {
         switch self {
         case .localWhisperTurbo:  return "Локальный Whisper Turbo (Metal, 0 ключей, офлайн)"
@@ -236,7 +242,13 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(hotkey.rawValue, forKey: Key.hotkey) }
     }
     @Published var cloudModel: CloudModel {
-        didSet { defaults.set(cloudModel.rawValue, forKey: Key.cloudModel) }
+        didSet {
+            if cloudModel.isTemporarilyDisabled {
+                cloudModel = .localWhisperTurbo
+                return
+            }
+            defaults.set(cloudModel.rawValue, forKey: Key.cloudModel)
+        }
     }
     @Published var language: ASRLanguage {
         didSet { defaults.set(language.rawValue, forKey: Key.language) }
@@ -313,7 +325,13 @@ final class AppSettings: ObservableObject {
 
         self.mode = DictationMode(rawValue: defaults.string(forKey: Key.mode) ?? "") ?? .toggle
         self.hotkey = HotkeyChoice(rawValue: defaults.string(forKey: Key.hotkey) ?? "") ?? .rightOption
-        self.cloudModel = CloudModel(rawValue: defaults.string(forKey: Key.cloudModel) ?? "") ?? .localWhisperTurbo
+        let loadedModel = CloudModel(rawValue: defaults.string(forKey: Key.cloudModel) ?? "") ?? .localWhisperTurbo
+        if loadedModel.isTemporarilyDisabled {
+            self.cloudModel = .localWhisperTurbo
+            defaults.set(CloudModel.localWhisperTurbo.rawValue, forKey: Key.cloudModel)
+        } else {
+            self.cloudModel = loadedModel
+        }
         self.language = ASRLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .auto
         self.liveDraftMode = LiveDraftDisplayMode(rawValue: defaults.string(forKey: Key.liveDraftMode) ?? "") ?? .hudOnly
         self.whisperModelFlavor = WhisperModelFlavor(rawValue: defaults.string(forKey: Key.whisperModelFlavor) ?? "") ?? .turbo

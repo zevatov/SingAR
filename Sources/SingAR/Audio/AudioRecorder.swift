@@ -1,11 +1,12 @@
 import AVFoundation
+import CoreAudio
 
 /// Captures microphone audio via AVAudioEngine and delivers 16 kHz mono
 /// Float32 PCM buffers to a callback — the format SFSpeechRecognizer and the
 /// cloud WAV path both consume directly.
 final class AudioRecorder {
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     /// Этап 2: fail-closed без force-unwrap (было `!` на 16 кГц mono).
     /// Nil возможен только на битой аудиоподсистеме — старт тогда отказывает
     /// с логом вместо краша.
@@ -48,11 +49,33 @@ final class AudioRecorder {
         clearCapturedBuffers()
         self.onBuffer = onBuffer
 
+        // Tear down any previous AVAudioEngine graph and allocate a clean instance
+        // so CoreAudio device changes / ProcessTap / Firefox aggregates never leave
+        // stale AUHAL units throwing -10877 or streaming silent frames.
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        engine.reset()
+        engine = AVAudioEngine()
+
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
-        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+        guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
+            AppLogger.shared.log("❌ AudioRecorder.start refused: invalid inputFormat sr=\(inputFormat.sampleRate) ch=\(inputFormat.channelCount) device=\(Self.defaultInputDeviceName())")
+            self.onBuffer = nil
+            onCaptureLimitReached = nil
+            return false
+        }
+        guard let audioConverter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+            AppLogger.shared.log("❌ AudioRecorder.start refused: AVAudioConverter nil for sr=\(inputFormat.sampleRate) ch=\(inputFormat.channelCount)")
+            self.onBuffer = nil
+            onCaptureLimitReached = nil
+            return false
+        }
+        converter = audioConverter
 
-        inputNode.removeTap(onBus: 0)
+        let deviceName = Self.defaultInputDeviceName()
+        AppLogger.shared.log("🎤 Audio input: device=\(deviceName) sr=\(Int(inputFormat.sampleRate)) ch=\(inputFormat.channelCount)")
+
         // 1024 frames (~21 ms at 48 kHz -> ~46 buffers/sec) drives a fluid HUD waveform
         // without changing VAD/capture accounting (which are frame-accurate).
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
@@ -83,9 +106,36 @@ final class AudioRecorder {
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        engine.reset()
         isRunning = false
+        converter = nil
         onBuffer = nil
         onCaptureLimitReached = nil
+    }
+
+    private static func defaultInputDeviceName() -> String {
+        var devID = AudioObjectID(kAudioObjectUnknown)
+        var devSize = UInt32(MemoryLayout<AudioObjectID>.size)
+        var devAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &devAddr, 0, nil, &devSize, &devID) == noErr,
+              devID != AudioObjectID(kAudioObjectUnknown) else {
+            return "unknown"
+        }
+        var name: CFString = "" as CFString
+        var nameSize = UInt32(MemoryLayout<CFString>.size)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = withUnsafeMutablePointer(to: &name) { ptr in
+            AudioObjectGetPropertyData(devID, &nameAddr, 0, nil, &nameSize, ptr)
+        }
+        return status == noErr ? (name as String) : "id=\(devID)"
     }
 
     /// All captured PCM since start, for the final ASR pass (thread-safe).

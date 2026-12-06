@@ -183,7 +183,7 @@ enum CodeLexiconNormalizer {
         let cleaned = cleanHallucinations(input)
         guard !cleaned.isEmpty else { return "" }
 
-        var result = cleaned
+        var result = collapseRepetitionLoops(cleaned)
         for (regex, template) in compiledReplacements {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: template)
@@ -192,6 +192,51 @@ enum CodeLexiconNormalizer {
             result = applyCustomGlossary(result, terms: customTerms)
         }
         return result
+    }
+
+    /// Collapses pathological Whisper decoder loops where the same 1–6 word
+    /// phrase repeats consecutively `minLoopRepeats`+ times (e.g. `x10...40`),
+    /// leaving intentional 1–3 word repetitions intact.
+    static func collapseRepetitionLoops(_ text: String, minLoopRepeats: Int = 4) -> String {
+        let tokens = text.split(omittingEmptySubsequences: true) { $0.isWhitespace }.map(String.init)
+        guard tokens.count >= minLoopRepeats else { return text }
+
+        let normTokens = tokens.map { tok -> String in
+            tok.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters)
+        }
+
+        var output: [String] = []
+        var i = 0
+        while i < tokens.count {
+            var collapsed = false
+            let maxSpan = min(6, (tokens.count - i) / minLoopRepeats)
+            if maxSpan >= 1 {
+                for span in 1...maxSpan {
+                    let candidate = Array(normTokens[i..<(i + span)])
+                    guard candidate.allSatisfy({ !$0.isEmpty }) else { continue }
+                    var repeatCount = 1
+                    while i + (repeatCount + 1) * span <= tokens.count {
+                        let nextSlice = Array(normTokens[(i + repeatCount * span)..<(i + (repeatCount + 1) * span)])
+                        if nextSlice == candidate {
+                            repeatCount += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if repeatCount >= minLoopRepeats {
+                        output.append(contentsOf: tokens[i..<(i + span)])
+                        i += repeatCount * span
+                        collapsed = true
+                        break
+                    }
+                }
+            }
+            if !collapsed {
+                output.append(tokens[i])
+                i += 1
+            }
+        }
+        return output.joined(separator: " ")
     }
 
     static func applyCustomGlossary(_ input: String, terms: [String]) -> String {

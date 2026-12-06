@@ -639,6 +639,29 @@ final class CloudASR {
         }
     }
 
+    static func localWhisperCLIArguments(
+        modelPath: String,
+        wavPath: String,
+        language: String,
+        prompt: String,
+        translate: Bool
+    ) -> [String] {
+        var args = [
+            "-m", modelPath,
+            "-f", wavPath,
+            "-l", language,
+            "-mc", "64",
+            "-nt",
+            "--suppress-nst",
+            "-nth", "0.65",
+            "--prompt", prompt
+        ]
+        if translate {
+            args.append("-tr")
+        }
+        return args
+    }
+
     private func transcribeWithLocalWhisperTyped(audio: Data) async -> Result<String, CloudASRError> {
         guard let modelPath = ModelDownloadManager.shared.activeModelPath else {
             AppLogger.shared.logPipeline(
@@ -708,20 +731,13 @@ final class CloudASR {
             env["GGML_BACKEND_PATH"] = binDir.path
             process.environment = env
         }
-        var args = [
-            "-m", modelPath,
-            "-f", tmpWav.path,
-            "-l", lang,
-            "-nt",
-            "--no-fallback",
-            "--suppress-nst",
-            "-nth", "0.65",
-            "--prompt", codingPrompt
-        ]
-        if shouldTranslate {
-            args.append("-tr")
-        }
-        process.arguments = args
+        process.arguments = Self.localWhisperCLIArguments(
+            modelPath: modelPath,
+            wavPath: tmpWav.path,
+            language: lang,
+            prompt: codingPrompt,
+            translate: shouldTranslate
+        )
 
         let pipe = Pipe()
         process.standardOutput = pipe

@@ -1,5 +1,5 @@
 import Foundation
 
 enum AppVersion {
-    static let current = "2.5.0"
+    static let current = "2.5.2"
 }

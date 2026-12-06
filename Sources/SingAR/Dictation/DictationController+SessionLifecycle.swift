@@ -26,6 +26,26 @@ extension DictationController {
         indicator.show(near: point)
     }
 
+    func showPausedFeedback() {
+        guard !settings.enabled, !isDictating, finalizeTask == nil else { return }
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        AppLogger.shared.logPipeline(
+            stage: "start",
+            code: "paused",
+            action: "show_paused_hint",
+            reason: "settings_enabled_false"
+        )
+        statusBar.setStatus(.idle)
+        indicator.setStatus(.failed, message: "SingAR на паузе — включите ▶ в меню")
+        showIndicatorNearStatusBar()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, self.sessionGeneration == gen, !self.isDictating else { return }
+            self.indicator.hide()
+            self.statusBar.setStatus(.idle)
+        }
+    }
+
     // MARK: Public (called by HotkeyManager)
 
     func startDictation() {

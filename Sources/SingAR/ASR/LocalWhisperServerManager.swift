@@ -22,6 +22,7 @@ final class LocalWhisperServerManager {
     private var process: Process?
     private var activeModelPath: String?
     private var activePort: UInt16 = 0
+    private var inFlightStartup: (modelPath: String, task: Task<UInt16?, Never>)?
     private var idleWorkItem: DispatchWorkItem?
     private let session: URLSession
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -182,12 +183,15 @@ final class LocalWhisperServerManager {
         lock.lock()
         idleWorkItem?.cancel()
         idleWorkItem = nil
+        let startupTask = inFlightStartup?.task
+        inFlightStartup = nil
         let proc = process
         process = nil
         activeModelPath = nil
         activePort = 0
         lock.unlock()
 
+        startupTask?.cancel()
         guard let proc else { return }
         if proc.isRunning {
             proc.terminate()
@@ -206,6 +210,7 @@ final class LocalWhisperServerManager {
 
     private enum SnapshotState {
         case running(UInt16)
+        case awaitingStartup(Task<UInt16?, Never>)
         case needsCleanupAndLaunch
         case needsLaunch
     }
@@ -213,10 +218,13 @@ final class LocalWhisperServerManager {
     private func runningPortSnapshot(for modelPath: String) -> SnapshotState {
         lock.lock()
         defer { lock.unlock() }
+        if let startup = inFlightStartup, startup.modelPath == modelPath {
+            return .awaitingStartup(startup.task)
+        }
         if let proc = process, proc.isRunning, activeModelPath == modelPath, activePort != 0 {
             return .running(activePort)
         }
-        return process != nil ? .needsCleanupAndLaunch : .needsLaunch
+        return (process != nil || inFlightStartup != nil) ? .needsCleanupAndLaunch : .needsLaunch
     }
 
     private func registerProcess(_ proc: Process, modelPath: String, port: UInt16) {
@@ -229,6 +237,10 @@ final class LocalWhisperServerManager {
 
     private func ensureRunning(modelPath: String) async -> UInt16? {
         switch runningPortSnapshot(for: modelPath) {
+        case .awaitingStartup(let existingTask):
+            // Warm-up already loading weights/shaders for this model — wait for it
+            // instead of treating a still-loading server as unhealthy and killing it.
+            return await existingTask.value
         case .running(let port):
             scheduleIdleShutdown()
             if await isHealthy(port: port) {
@@ -241,6 +253,31 @@ final class LocalWhisperServerManager {
             break
         }
 
+        let startupTask = Task<UInt16?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.launchAndWaitUntilHealthy(modelPath: modelPath)
+        }
+        setInFlightStartup(modelPath: modelPath, task: startupTask)
+        let port = await startupTask.value
+        clearInFlightStartup(ifSameAs: startupTask)
+        return port
+    }
+
+    private func setInFlightStartup(modelPath: String, task: Task<UInt16?, Never>) {
+        lock.lock()
+        inFlightStartup = (modelPath, task)
+        lock.unlock()
+    }
+
+    private func clearInFlightStartup(ifSameAs task: Task<UInt16?, Never>) {
+        lock.lock()
+        if inFlightStartup?.task == task {
+            inFlightStartup = nil
+        }
+        lock.unlock()
+    }
+
+    private func launchAndWaitUntilHealthy(modelPath: String) async -> UInt16? {
         guard let serverBin = Self.findServerBinary() else { return nil }
         guard let port = Self.allocateLoopbackPort() else { return nil }
 
@@ -252,15 +289,7 @@ final class LocalWhisperServerManager {
             env["GGML_BACKEND_PATH"] = binDir.path
             proc.environment = env
         }
-        proc.arguments = [
-            "-m", modelPath,
-            "--host", "127.0.0.1",
-            "--port", String(port),
-            "-nt",
-            "--no-fallback",
-            "--suppress-nst",
-            "-nth", "0.65"
-        ]
+        proc.arguments = Self.buildServerArguments(modelPath: modelPath, port: port)
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
 
@@ -335,6 +364,18 @@ final class LocalWhisperServerManager {
 
     // MARK: - Pure Helpers (Unit-Testable)
 
+    static func buildServerArguments(modelPath: String, port: UInt16) -> [String] {
+        [
+            "-m", modelPath,
+            "--host", "127.0.0.1",
+            "--port", String(port),
+            "-mc", "64",
+            "-nt",
+            "--suppress-nst",
+            "-nth", "0.65"
+        ]
+    }
+
     static func buildMultipartBody(
         boundary: String,
         wavData: Data,
@@ -358,7 +399,7 @@ final class LocalWhisperServerManager {
         appendField("response_format", "json")
         appendField("language", language)
         appendField("temperature", "0.0")
-        appendField("temperature_inc", "0.0")
+        appendField("temperature_inc", "0.2")
         appendField("no_timestamps", "true")
         appendField("suppress_nst", "true")
         appendField("no_speech_thold", "0.65")

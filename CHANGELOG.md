@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.2] - 2026-12-06
+
+> **Патч-релиз 2.5.2**: настоящая 60 FPS плавная анимация полосок в HUD-таблетке (независимо от 9–10 Гц тиков микрофона CoreAudio), защита Whisper от зацикливания слов (`temperature_inc = 0.2`, `-mc 64`, детектор/сжатие повторов в `CodeLexiconNormalizer`) и устранение гонки старта `whisper-server` с прогревом.
+
+### Fixed
+- **Плавные 60 FPS полоски в HUD-таблетке (`DictationIndicator.swift`)**: встроен таймер 60 Гц (`RunLoop.main`) с плавным дотягиванием громкости и непрерывной фазой волны — устраняет дёргание при реальной частоте выдачи буферов macOS `AVAudioEngine` (~9–10 Гц / ~100–111 мс).
+- **Анти-зацикливание Whisper (`LocalWhisperServerManager.swift`, `ASREngine.swift`, `CodeLexiconNormalizer.swift`)**:
+  - Убран флаг `--no-fallback`, включён `temperature_inc = 0.2` (срабатывает только на сбойных окнах без замедления обычной речи) и `-mc 64` (ограничение переноса контекста между 30-секундными фрагментами).
+  - В `CodeLexiconNormalizer.collapseRepetitionLoops` добавлено схлопывание патологических повторов из 4+ одинаковых фраз подряд (1–6 слов), сохраняя намеренные повторения из 1–3 слов.
+- **Гонка запуска `whisper-server` (`LocalWhisperServerManager.swift`)**: `ensureRunning` теперь ожидает уже запущенный фоновый `warmUpIfConfigured` вместо того, чтобы счесть ещё грузящийся сервер `unhealthy` и убить его.
+
+### Changed
+- Версия повышена до `2.5.2` (`AppVersion.current`).
+
+## [2.5.1] - 2026-12-06
+
+> **Патч-релиз 2.5.1**: исправление захвата аудио после смены устройств / CoreAudio `-10877`, защита тихой речи локального Whisper от ложного сброса `no_speech`, видимый HUD-статус при нажатии хоткея на паузе, плавная 45 Гц перерисовка полосок без наслаивания CoreAnimation-анимаций и временная блокировка всех движков кроме локального Whisper из-за нестабильности.
+
+### Fixed
+- **Надёжность микрофона и `no_speech` (`AudioRecorder.swift`, `VoiceActivityDetector.swift`, `DictationController+FinalizePipeline.swift`)**:
+  - `AudioRecorder.start()` теперь пересоздаёт `AVAudioEngine` с очисткой старого графа, проверяет ненулевой формат входа и логирует активное аудиоустройство (`sampleRate`/`channels`). Устраняет залипание старого `AUHAL` (`CoreAudio throwing -10877`) после переключения наушников/Process Tap/браузерных аудиосессий.
+  - В `VoiceActivityDetector` добавлено отслеживание `max_rms` / `max_peak` и `hasAnySignal` (`maxBufferRms >= 0.0015 || maxSamplePeak >= 0.005`); в локальном режиме Whisper ненулевой тихий сигнал теперь передаётся на распознавание вместо отбрасывания по плоскому порогу `0.012`, а при реальном нуле с микрофона HUD честно пишет «Микрофон не передаёт звук».
+- **Отзывчивость при паузе и диагностика запуска (`AppDelegate.swift`, `HotkeyManager.swift`, `DictationController+SessionLifecycle.swift`)**:
+  - `AppLogger` инициализируется сразу при старте приложения и логирует текущую конфигурацию (`enabled`, движок, модель, хоткей, режим).
+  - При нажатии хоткея в состоянии паузы (`enabled == false`) показывается HUD-подсказка «SingAR на паузе — включите ▶ в меню» без лишних звуковых сигналов.
+- **Плавность анимации HUD-таблетки (`DictationIndicator.swift`)**: обновление высоты столбиков при ~45 Гц переведено на `CATransaction.setDisableActions(true)` без перекрытия 50 мс CoreAnimation-переходов.
+
+### Changed
+- **Временная блокировка облачных движков и Apple Speech (`AppSettings.swift`, `SettingsView.swift`, `MenuBarView.swift`, `OnboardingView.swift`)**: все движки кроме локального Whisper (`localWhisperTurbo`) заблокированы с пометкой «Отключено из-за нестабильности»; сохранённые настройки и онбординг принудительно используют локальный Whisper.
+- Версия повышена до `2.5.1` (`AppVersion.current`).
+
 ## [2.5.0] - 2026-12-04
 
 > **Релиз 2.5.0**: тёплый локальный Whisper (`whisper-server` на Metal GPU, `< 1 с`), приглушение Яндекс Музыки и браузеров через macOS CoreAudio Process Tap, плавная 45 Гц анимация HUD, устранение паразитного звука при старте/переключении, надёжный Gemini Polish (`6–16 с` + fallback на `gemini-2.5-flash-lite`), пользовательский словарь терминов, приватная инъекция `.privateState`, единый инстанс (`LSMultipleInstancesProhibited`) и стабильная подпись `Apple Development`.

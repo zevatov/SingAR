@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import AVFoundation
 @testable import SingAR
 
 final class BugfixRegressionTests: XCTestCase {
@@ -257,5 +258,95 @@ final class BugfixRegressionTests: XCTestCase {
         XCTAssertEqual(defaults["liveDraftMode"] as? String, LiveDraftDisplayMode.hudOnly.rawValue)
         XCTAssertEqual(defaults["whisperModelFlavor"] as? String, WhisperModelFlavor.turbo.rawValue)
         XCTAssertEqual(defaults["language"] as? String, ASRLanguage.auto.rawValue)
+    }
+
+    func testCloudEnginesTemporarilyDisabledExceptLocalWhisper() {
+        XCTAssertFalse(CloudModel.localWhisperTurbo.isTemporarilyDisabled)
+        XCTAssertTrue(CloudModel.gemini35Transcribe.isTemporarilyDisabled)
+        XCTAssertTrue(CloudModel.gpt4oTranscribe.isTemporarilyDisabled)
+        XCTAssertTrue(CloudModel.groqWhisper.isTemporarilyDisabled)
+        XCTAssertTrue(CloudModel.localOnly.isTemporarilyDisabled)
+        XCTAssertFalse(CloudModel.temporaryDisableReason.isEmpty)
+    }
+
+    func testVADAnySignalAndLocalWhisperASRGating() throws {
+        let vad = VoiceActivityDetector()
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+
+        let zeroBuf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
+        zeroBuf.frameLength = 1600
+        vad.feed(zeroBuf)
+        XCTAssertFalse(vad.hasSpoken)
+        XCTAssertFalse(vad.hasAnySignal)
+        XCTAssertFalse(DictationController.shouldRunASR(
+            hasSpoken: vad.hasSpoken,
+            hasAnySignal: vad.hasAnySignal,
+            cloudModel: .localWhisperTurbo
+        ))
+
+        let quietBuf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
+        quietBuf.frameLength = 1600
+        let ch = quietBuf.floatChannelData![0]
+        for i in 0..<1600 {
+            ch[i] = sin(Float(i) * 2.0 * .pi * 220.0 / 16_000.0) * 0.008 // RMS ~0.0056 (< 0.012)
+        }
+        vad.feed(quietBuf)
+        XCTAssertFalse(vad.hasSpoken)
+        XCTAssertTrue(vad.hasAnySignal)
+        XCTAssertGreaterThan(vad.diagnosticMaxRms, 0.004)
+        XCTAssertGreaterThan(vad.diagnosticMaxPeak, 0.006)
+        XCTAssertTrue(DictationController.shouldRunASR(
+            hasSpoken: vad.hasSpoken,
+            hasAnySignal: vad.hasAnySignal,
+            cloudModel: .localWhisperTurbo
+        ))
+        XCTAssertFalse(DictationController.shouldRunASR(
+            hasSpoken: vad.hasSpoken,
+            hasAnySignal: vad.hasAnySignal,
+            cloudModel: .localOnly
+        ))
+    }
+
+    func testWhisperAntiLoopArgumentsAndMultipartBody() {
+        let serverArgs = LocalWhisperServerManager.buildServerArguments(modelPath: "/tmp/m.bin", port: 18080)
+        XCTAssertTrue(serverArgs.contains("-mc"))
+        XCTAssertTrue(serverArgs.contains("64"))
+        XCTAssertFalse(serverArgs.contains("--no-fallback"))
+
+        let cliArgs = CloudASR.localWhisperCLIArguments(
+            modelPath: "/tmp/m.bin",
+            wavPath: "/tmp/a.wav",
+            language: "auto",
+            prompt: "SingAR",
+            translate: false
+        )
+        XCTAssertTrue(cliArgs.contains("-mc"))
+        XCTAssertTrue(cliArgs.contains("64"))
+        XCTAssertFalse(cliArgs.contains("--no-fallback"))
+
+        let body = LocalWhisperServerManager.buildMultipartBody(
+            boundary: "B252",
+            wavData: Data("RIFF".utf8),
+            language: "ru",
+            prompt: "SingAR",
+            translate: false
+        )
+        let text = String(decoding: body, as: UTF8.self)
+        XCTAssertTrue(text.contains("name=\"temperature_inc\"\r\n\r\n0.2\r\n"))
+    }
+
+    func testCollapseRepetitionLoopsPreservesNormalSpeechAndDropsDecoderLoops() {
+        let loopInput = "поменять звук листания страниц в фотоальбоме он ублюдский " + Array(repeating: "и он ублюден", count: 25).joined(separator: " ")
+        let collapsed = CodeLexiconNormalizer.collapseRepetitionLoops(loopInput)
+        XCTAssertEqual(
+            collapsed,
+            "поменять звук листания страниц в фотоальбоме он ублюдский и он ублюден"
+        )
+
+        let normalSpeech = "1, 2, 3, проверка, проверка, всё работает, да, да, да!"
+        XCTAssertEqual(CodeLexiconNormalizer.collapseRepetitionLoops(normalSpeech), normalSpeech)
+
+        let shortTail = "привет мир"
+        XCTAssertEqual(CodeLexiconNormalizer.collapseRepetitionLoops(shortTail), shortTail)
     }
 }

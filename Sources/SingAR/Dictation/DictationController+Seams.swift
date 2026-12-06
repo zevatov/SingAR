@@ -208,6 +208,17 @@ extension DictationController {
         wasDictating
     }
 
+    /// Pass audio to ASR when primary speech VAD triggered, OR when Local Whisper
+    /// is active and the mic delivered non-zero audio energy (quiet speech / low
+    /// hardware gain is handled reliably by Whisper's own `-nth 0.65` gate).
+    nonisolated static func shouldRunASR(
+        hasSpoken: Bool,
+        hasAnySignal: Bool,
+        cloudModel: CloudModel
+    ) -> Bool {
+        hasSpoken || (cloudModel == .localWhisperTurbo && hasAnySignal)
+    }
+
     /// Wall-clock waveform throttle so HUD updates stay smooth (~45 Hz) regardless
     /// of audio tap buffer size or hardware sample rate.
     nonisolated static func shouldEmitWaveformLevel(

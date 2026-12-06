@@ -22,11 +22,17 @@ final class DictationIndicator {
     private let barCount = 5
 
     private var currentStatus: AppStatus = .idle
+    private var targetLevel: CGFloat = 0
     private var smoothedLevel: CGFloat = 0
     private var waveformPhase: CGFloat = 0
+    private var waveformTimer: Timer?
     private var lastTargetPoint: NSPoint = .zero
     private var isEmerging = false
     private var visibilityEpoch = 0
+
+    deinit {
+        waveformTimer?.invalidate()
+    }
 
     init() {
         let defaultWidth: CGFloat = 180
@@ -167,7 +173,10 @@ final class DictationIndicator {
 
             // Waveform active only while listening
             self.waveformContainer.isHidden = !isListening
-            if !isListening {
+            if isListening {
+                self.startWaveformTimer()
+            } else {
+                self.stopWaveformTimer()
                 self.resetWaveform()
             }
 
@@ -203,12 +212,7 @@ final class DictationIndicator {
             // Этап 2: thread-check — UI mutation only on main.
             dispatchPrecondition(condition: .onQueue(.main))
             guard self.currentStatus == .listening else { return }
-            guard self.panel.isVisible else { return }
-            // Fast attack / gentler decay keeps speech peaks snappy and release fluid.
-            let alpha: CGFloat = clamped > self.smoothedLevel ? 0.55 : 0.25
-            self.smoothedLevel += (clamped - self.smoothedLevel) * alpha
-            self.waveformPhase += 0.35 + self.smoothedLevel * 0.45
-            self.animateBars(level: self.smoothedLevel)
+            self.targetLevel = clamped
         }
     }
 
@@ -219,6 +223,9 @@ final class DictationIndicator {
             self.visibilityEpoch &+= 1
             self.lastTargetPoint = point
             self.showLiquidDroplet()
+            if self.currentStatus == .listening {
+                self.startWaveformTimer()
+            }
         }
     }
 
@@ -228,8 +235,35 @@ final class DictationIndicator {
             guard let self else { return }
             self.visibilityEpoch &+= 1
             let epoch = self.visibilityEpoch
+            self.stopWaveformTimer()
             self.hideLiquidDroplet(epoch: epoch)
         }
+    }
+
+    private func startWaveformTimer() {
+        guard waveformTimer == nil else { return }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.tickWaveform()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        waveformTimer = timer
+    }
+
+    private func stopWaveformTimer() {
+        waveformTimer?.invalidate()
+        waveformTimer = nil
+        targetLevel = 0
+        smoothedLevel = 0
+    }
+
+    private func tickWaveform() {
+        guard currentStatus == .listening, panel.isVisible else { return }
+        let alpha: CGFloat = targetLevel > smoothedLevel ? 0.34 : 0.14
+        smoothedLevel += (targetLevel - smoothedLevel) * alpha
+        targetLevel *= 0.96
+        waveformPhase += 0.15 + smoothedLevel * 0.25
+        animateBars(level: smoothedLevel)
     }
 
     // MARK: - Fluid Liquid Droplet Emergence Animation
@@ -370,7 +404,7 @@ final class DictationIndicator {
         }
 
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.05)
+        CATransaction.setDisableActions(true)
         for (i, bar) in bars.enumerated() {
             let h = heights[i]
             let barW: CGFloat = 2.5
@@ -378,8 +412,6 @@ final class DictationIndicator {
             let x = CGFloat(i) * (barW + barGap)
             let y = (26 - h) / 2
             bar.frame = CGRect(x: x, y: y, width: barW, height: h)
-            // Brand cyan permanently: zero green artifact
-            bar.backgroundColor = NSColor.systemCyan.cgColor
         }
         CATransaction.commit()
     }

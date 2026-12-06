@@ -202,6 +202,10 @@ struct SettingsView: View {
                         )
                     }
 
+                    Text("Облачные движки временно заблокированы из-за нестабильности — активен локальный Whisper на Metal GPU.")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+
                     // Contextual Config Sub-Card for Selected Engine
                     VStack(alignment: .leading, spacing: 10) {
                         switch settings.cloudModel {
@@ -571,8 +575,10 @@ struct SettingsView: View {
     // MARK: - Engine Grid Card
 
     private func engineGridCard(model: CloudModel, title: String, subtitle: String, icon: String) -> some View {
-        let isSelected = (settings.cloudModel == model)
+        let isDisabled = model.isTemporarilyDisabled
+        let isSelected = (settings.cloudModel == model) && !isDisabled
         return Button {
+            guard !isDisabled else { return }
             withAnimation(.easeInOut(duration: 0.18)) {
                 settings.cloudModel = model
             }
@@ -583,16 +589,16 @@ struct SettingsView: View {
                     Circle()
                         .fill(isSelected ? Color.brandAccent.opacity(0.2) : Color.primary.opacity(0.06))
                         .frame(width: 32, height: 32)
-                    Image(systemName: icon)
+                    Image(systemName: isDisabled ? "lock.fill" : icon)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(isSelected ? Color.brandAccent : Color.primary)
+                        .foregroundColor(isSelected ? Color.brandAccent : (isDisabled ? .secondary : .primary))
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 12, weight: isSelected ? .bold : .medium))
-                        .foregroundColor(.primary)
-                    Text(subtitle)
+                        .foregroundColor(isDisabled ? .secondary : .primary)
+                    Text(isDisabled ? CloudModel.temporaryDisableReason : subtitle)
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                 }
@@ -613,8 +619,10 @@ struct SettingsView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(isSelected ? Color.brandAccent : Color.brandBorder, lineWidth: isSelected ? 1.5 : 1)
             )
+            .opacity(isDisabled ? 0.55 : 1.0)
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
     }
 
     // MARK: - Local Whisper Sub-Card

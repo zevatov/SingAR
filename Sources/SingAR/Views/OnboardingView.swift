@@ -14,7 +14,7 @@ struct OnboardingView: View {
     @State private var isMicGranted = PermissionChecker.shared.status(of: .microphone) == .granted
     @State private var isSpeechGranted = PermissionChecker.shared.status(of: .speechRecognition) == .granted
 
-    @State private var selectedMode: OnboardingMode = .cloud
+    @State private var selectedMode: OnboardingMode = .local
     @State private var cloudApiKey: String = SecretStore.get(SecretStore.Account.googleApiKey) ?? ""
 
     var allGranted: Bool {
@@ -103,10 +103,19 @@ struct OnboardingView: View {
                     .font(.system(size: 13, weight: .bold))
 
                 Picker("", selection: $selectedMode) {
-                    Text("☁️ Легкое облако (0 МБ)").tag(OnboardingMode.cloud)
                     Text("🚀 Локально Metal (\(settings.whisperModelFlavor.sizeFormatted))").tag(OnboardingMode.local)
+                    Text("☁️ Облако — отключено из-за нестабильности").tag(OnboardingMode.cloud)
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: selectedMode) { _, newMode in
+                    if newMode == .cloud {
+                        selectedMode = .local
+                    }
+                }
+
+                Text("Облачные движки временно отключены из-за нестабильности; для работы используется локальный Whisper.")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
 
                 if selectedMode == .cloud {
                     VStack(alignment: .leading, spacing: 6) {
@@ -197,11 +206,7 @@ struct OnboardingView: View {
             // Done Button
             Button(action: {
                 settings.hasCompletedOnboarding = true
-                if selectedMode == .local {
-                    settings.cloudModel = .localWhisperTurbo
-                } else {
-                    settings.cloudModel = .gemini35Transcribe
-                }
+                settings.cloudModel = .localWhisperTurbo
                 WindowManager.shared.closeOnboarding()
             }) {
                 Text(allGranted ? "Начать использование" : "Закрыть")

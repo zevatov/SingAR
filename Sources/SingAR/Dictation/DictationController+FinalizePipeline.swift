@@ -26,17 +26,21 @@ extension DictationController {
         resumeMediaIfNeeded()
 
         // Silence / Noise Hallucination Gate:
-        // If no human speech was detected during the recording session (vad.hasSpoken == false),
-        // abort immediately. Skip cloud/local ASR entirely and do not insert garbage.
-        // The diagnostic line records frame counts and the current threshold;
-        // it does not change this decision.
+        // If no speech/signal was detected during the recording session, skip ASR
+        // so pure silence never produces phantoms. Quiet non-zero speech in local
+        // Whisper mode still passes through to Whisper (`-nth 0.65` + hallucination filter).
         vad.logSessionDiagnostic()
-        if !vad.hasSpoken {
+        if !Self.shouldRunASR(
+            hasSpoken: vad.hasSpoken,
+            hasAnySignal: vad.hasAnySignal,
+            cloudModel: settings.cloudModel
+        ) {
+            let noSignalReason = vad.hasAnySignal ? "vad_has_spoken_false" : "mic_silence_or_zeroes"
             AppLogger.shared.logPipeline(
                 stage: "vad",
                 code: "no_speech",
                 action: "skip_asr",
-                reason: "vad_has_spoken_false"
+                reason: noSignalReason
             )
             audio.stop()
             localAsr.cancel()
@@ -50,7 +54,8 @@ extension DictationController {
                 hasLiveTyped = false
             }
             statusBar.setStatus(.failed)
-            indicator.setStatus(.failed, message: "Речь не обнаружена")
+            let emptyMsg = vad.hasAnySignal ? "Речь не обнаружена" : "Микрофон не передаёт звук"
+            indicator.setStatus(.failed, message: emptyMsg)
             cancelGate.finalizeFinished(gen: gen)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self, self.sessionGeneration == gen else { return }
