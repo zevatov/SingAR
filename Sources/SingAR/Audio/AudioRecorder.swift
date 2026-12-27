@@ -24,8 +24,12 @@ final class AudioRecorder {
     var onCaptureLimitReached: (() -> Void)?
     private var converter: AVAudioConverter?
     private var isRunning = false
+    private var configChangeObserver: NSObjectProtocol?
 
     deinit {
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         // Этап 2: safety — tap не должен пережить рекордер (idempotent).
         engine.inputNode.removeTap(onBus: 0)
     }
@@ -34,7 +38,7 @@ final class AudioRecorder {
     func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) -> Bool {
         guard !isRunning else { return true }
         // Этап 2: fail-closed без force-unwrap вместо краша на битой подсистеме.
-        guard let targetFormat else {
+        guard targetFormat != nil else {
             AppLogger.shared.log("❌ AudioRecorder.start refused: targetFormat nil (audio subsystem)")
             return false
         }
@@ -48,6 +52,16 @@ final class AudioRecorder {
         // and is unaffected by this clear.
         clearCapturedBuffers()
         self.onBuffer = onBuffer
+        return startEngineGraph()
+    }
+
+    private func startEngineGraph() -> Bool {
+        guard let targetFormat else { return false }
+
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
 
         // Tear down any previous AVAudioEngine graph and allocate a clean instance
         // so CoreAudio device changes / ProcessTap / Firefox aggregates never leave
@@ -65,7 +79,23 @@ final class AudioRecorder {
             onCaptureLimitReached = nil
             return false
         }
-        guard let audioConverter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+
+        // Always downmix multi-channel inputs (e.g. 3-ch MacBook Pro mic array during
+        // WebRTC/Telemost calls) to 1-ch Float32 before sample-rate conversion so
+        // AVAudioConverter never outputs silent zero frames on exotic channel layouts.
+        guard let monoInputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: inputFormat.sampleRate,
+            channels: 1,
+            interleaved: false
+        ) else {
+            AppLogger.shared.log("❌ AudioRecorder.start refused: monoInputFormat nil for sr=\(inputFormat.sampleRate)")
+            self.onBuffer = nil
+            onCaptureLimitReached = nil
+            return false
+        }
+
+        guard let audioConverter = AVAudioConverter(from: monoInputFormat, to: targetFormat) else {
             AppLogger.shared.log("❌ AudioRecorder.start refused: AVAudioConverter nil for sr=\(inputFormat.sampleRate) ch=\(inputFormat.channelCount)")
             self.onBuffer = nil
             onCaptureLimitReached = nil
@@ -82,6 +112,17 @@ final class AudioRecorder {
             self?.resample(buffer)
         }
 
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isRunning else { return }
+            AppLogger.shared.log("⚠️ AudioRecorder: AVAudioEngine configuration changed — recovering tap without losing buffer")
+            self.isRunning = false
+            _ = self.startEngineGraph()
+        }
+
         engine.prepare()
         do {
             try engine.start()
@@ -92,6 +133,10 @@ final class AudioRecorder {
             // Этап 2: ветка ошибки старта снимает tap и чистит колбэк —
             // иначе tap висит без running-движка и льёт в resample/onBuffer.
             AppLogger.shared.log("❌ AVAudioEngine start failed: \(AppLogger.sanitizedError(error))")
+            if let obs = configChangeObserver {
+                NotificationCenter.default.removeObserver(obs)
+                configChangeObserver = nil
+            }
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             isRunning = false
@@ -104,6 +149,10 @@ final class AudioRecorder {
 
     func stop() {
         guard isRunning else { return }
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         engine.reset()
@@ -177,12 +226,102 @@ final class AudioRecorder {
         _limitLogged = false
     }
 
+    /// Downmixes multi-channel input (e.g. 3-ch MacBook Pro mic array when WebRTC/Telemost
+    /// activates beamforming) into a clean 1-channel Float32 buffer by averaging only active
+    /// non-zero channels. Passes already-mono Float32 non-interleaved buffers through untouched.
+    static func extractMonoBuffer(from input: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let frames = Int(input.frameLength)
+        guard frames > 0 else { return nil }
+        let chCount = Int(input.format.channelCount)
+        guard chCount > 0 else { return nil }
+
+        if chCount == 1,
+           input.format.commonFormat == .pcmFormatFloat32,
+           !input.format.isInterleaved {
+            return input
+        }
+
+        guard let monoFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: input.format.sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: input.frameLength),
+        let dst = mono.floatChannelData?[0] else {
+            return nil
+        }
+        mono.frameLength = input.frameLength
+
+        if input.format.commonFormat == .pcmFormatFloat32, !input.format.isInterleaved,
+           let channels = input.floatChannelData {
+            var activeChannels: [Int] = []
+            activeChannels.reserveCapacity(chCount)
+            for ch in 0..<chCount {
+                let ptr = channels[ch]
+                var peak: Float = 0
+                for i in 0..<frames {
+                    let v = abs(ptr[i])
+                    if v > peak { peak = v }
+                }
+                if peak > 1e-6 {
+                    activeChannels.append(ch)
+                }
+            }
+            if activeChannels.isEmpty {
+                memset(dst, 0, MemoryLayout<Float>.size * frames)
+                return mono
+            }
+            let scale = 1.0 / Float(activeChannels.count)
+            for i in 0..<frames {
+                var sum: Float = 0
+                for ch in activeChannels {
+                    sum += channels[ch][i]
+                }
+                dst[i] = max(-1.0, min(1.0, sum * scale))
+            }
+            return mono
+        }
+
+        // Interleaved Float32 fallback
+        if input.format.commonFormat == .pcmFormatFloat32, input.format.isInterleaved {
+            let abl = input.audioBufferList.pointee
+            guard abl.mNumberBuffers >= 1, let rawData = abl.mBuffers.mData else { return nil }
+            let samples = rawData.assumingMemoryBound(to: Float.self)
+            var activeChannels: [Int] = []
+            for ch in 0..<chCount {
+                var peak: Float = 0
+                for i in 0..<frames {
+                    let v = abs(samples[i * chCount + ch])
+                    if v > peak { peak = v }
+                }
+                if peak > 1e-6 { activeChannels.append(ch) }
+            }
+            if activeChannels.isEmpty {
+                memset(dst, 0, MemoryLayout<Float>.size * frames)
+                return mono
+            }
+            let scale = 1.0 / Float(activeChannels.count)
+            for i in 0..<frames {
+                var sum: Float = 0
+                for ch in activeChannels {
+                    sum += samples[i * chCount + ch]
+                }
+                dst[i] = max(-1.0, min(1.0, sum * scale))
+            }
+            return mono
+        }
+
+        return input
+    }
+
     private func resample(_ input: AVAudioPCMBuffer) {
         guard let converter else { return }
         guard let targetFormat = self.targetFormat else { return }
+        guard let monoInput = Self.extractMonoBuffer(from: input) else { return }
 
-        let ratio = targetFormat.sampleRate / input.format.sampleRate
-        let outFrameCapacity = AVAudioFrameCount(Double(input.frameLength) * ratio)
+        let ratio = targetFormat.sampleRate / monoInput.format.sampleRate
+        let outFrameCapacity = AVAudioFrameCount(Double(monoInput.frameLength) * ratio)
         guard outFrameCapacity > 0,
               let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outFrameCapacity) else { return }
 
@@ -195,7 +334,7 @@ final class AudioRecorder {
             }
             fed = true
             outStatus.pointee = .haveData
-            return input
+            return monoInput
         }
 
         if status == .error || error != nil {

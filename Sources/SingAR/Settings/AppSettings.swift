@@ -292,7 +292,7 @@ final class AppSettings: ObservableObject {
             Key.mode:            DictationMode.toggle.rawValue,
             Key.hotkey:          HotkeyChoice.rightOption.rawValue,
             Key.autoPunctuation: true,
-            Key.voiceCommands:   true,
+            Key.voiceCommands:   false,
             Key.livePartials:    false,
             Key.liveDraftMode:   LiveDraftDisplayMode.hudOnly.rawValue,
             Key.playSoundEffects: true,

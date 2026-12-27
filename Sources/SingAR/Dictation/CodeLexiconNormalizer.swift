@@ -67,6 +67,9 @@ enum CodeLexiconNormalizer {
         #"^(?i)\s*продолжу\.?\s*$"#,
         #"^(?i)\s*продолжение следует\.?\s*$"#,
         #"^(?i)\s*спасибо за просмотр\.?\s*$"#,
+        #"^(?i)\s*ссылк[аи]\s+в\s+описании[.!?…]*\s*$"#,
+        #"^(?i)\s*подписывай(?:тесь|ся)\s+на\s+канал[.!?…]*\s*$"#,
+        #"^(?i)\s*ставьте\s+лайк[и]?[.!?…]*\s*$"#,
         #"^(?i)\s*субтитры\b[^\n]*$"#,
         #"^(?i)\s*редактор субтитров[^\n]*$"#,
         #"^(?i)\s*корректор[^\n]*$"#,
@@ -82,8 +85,9 @@ enum CodeLexiconNormalizer {
         #"^[\s.,…\-_–—]+$"# // only dots/punctuation
     ]
 
-    /// Known end-credits / YouTube tail. The phrase itself, not a sentence boundary.
-    private static let trailingHallucinationBody = #"(?:субтитры(?:\s+(?:создавал|сделал|подготовил|добавил))?.*|dimatorzok.*|дима\s+торжок.*|редактор\s+субтитров.*|корректор.*|(?:перевод[а-я]*\s*:?\s*)?(?:елена\s+|ольга\s+)?вадимов[а-я]*.*|семкин.*|егоров[а-я]*.*|продолжение\s+следует.*|спасибо\s+за\s+просмотр.*|перевод[а-я]*\s+и\s+озвучк[а-я]*.*)"#
+    /// Known end-credits / YouTube tail. Bounded so legitimate mid-sentence uses
+    /// of common words ("субтитры", "корректор") cannot wipe the rest of a dictation.
+    private static let trailingHallucinationBody = #"(?:субтитры\s+(?:создавал|сделал|подготовил|добавил|делал|подогнал|от)\b[^\n]{0,80}|субтитры[.!?…]*|dimatorzok[^\n]{0,60}|дима\s+торжок[^\n]{0,60}|редактор\s+субтитров[^\n]{0,120}|корректор\s+[а-яёa-z][^\n]{0,80}|корректор[.!?…]*|(?:перевод[а-я]*\s*:?\s*)?(?:елена\s+|ольга\s+)?вадимов[а-я]*[^\n]{0,60}|семкин[^\n]{0,60}|егоров[а-я]*[^\n]{0,60}|продолжение\s+следует[.!?…]*|спасибо\s+за\s+просмотр[.!?…]*|ссылк[аи]\s+в\s+описании[.!?…]*|подписывай(?:тесь|ся)\s+на\s+канал[.!?…]*|ставьте\s+лайк[и]?[.!?…]*|перевод[а-я]*\s+и\s+озвучк[а-я]*[^\n]{0,80})"#
 
     /// Legacy cut: credits only after `.` `!` `?` or a newline.
     private static let trailingHallucinationRegex = try! NSRegularExpression(
@@ -102,9 +106,22 @@ enum CodeLexiconNormalizer {
     /// Speech that mentions the credit phrase is not a tail: conjunction,
     /// verb, quote, or colon immediately before it.
     private static let falsePositivePrefixRegex = try! NSRegularExpression(
-        pattern: #"(?i)(?:\b(?:как|что|про|о|об|написал|сказал|выведи|сообщение|фильм|сериал|был|была|были|зовут|и|или|а|но|чтобы|пусть)|[:"«'])\s*$"#,
+        pattern: #"(?i)(?:\b(?:как|что|про|о|об|написал|сказал|выведи|сообщение|фильм|сериал|был|была|были|зовут|и|или|а|но|чтобы|пусть|есть|там|где|типа|вроде)|[:"«'])\s*$"#,
         options: [.caseInsensitive]
     )
+
+    private static let whisperTimestampPrefixRegex = try! NSRegularExpression(
+        pattern: #"^\s*\[\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}\]\s*"#,
+        options: []
+    )
+
+    /// Strips whisper.cpp segment timestamp prefixes (`[00:00:00.000 --> 00:00:04.200] `)
+    /// when timestamps remain enabled internally for accurate 30s window anchoring.
+    static func stripWhisperTimestamps(_ line: String) -> String {
+        let range = NSRange(line.startIndex..., in: line)
+        let stripped = whisperTimestampPrefixRegex.stringByReplacingMatches(in: line, options: [], range: range, withTemplate: "")
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private static let phantomDotsRegex = try! NSRegularExpression(
         pattern: #"(?:\s*[\.]{2,}|\s*…)+\s*$"#,

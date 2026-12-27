@@ -639,53 +639,119 @@ final class CloudASR {
         }
     }
 
+    /// Language-appropriate initial prompt so Russian/auto dictations are not biased
+    /// toward English-only decoding while preserving common developer terms.
+    static func localWhisperBasePrompt(for language: ASRLanguage) -> String {
+        switch language {
+        case .en:
+            return "Technical discussion and coding terms: GitHub, API, JSON, URL, TypeScript, React, Python, Docker, git status, npm run build, camelCase, snake_case."
+        case .auto, .ru:
+            return "Обычная русская речь и технические термины: GitHub, API, JSON, URL, TypeScript, React, Python, Docker, git status, npm run build."
+        }
+    }
+
     static func localWhisperCLIArguments(
         modelPath: String,
         wavPath: String,
         language: String,
         prompt: String,
-        translate: Bool
+        translate: Bool,
+        vadModelPath: String? = nil,
+        beamSize: Int = 3,
+        bestOf: Int = 3,
+        noSpeechThreshold: Double = 0.60,
+        maxContext: Int = 0
     ) -> [String] {
         var args = [
             "-m", modelPath,
             "-f", wavPath,
             "-l", language,
-            "-mc", "64",
-            "-nt",
+            "-mc", String(maxContext),
+            "-bs", String(beamSize),
+            "-bo", String(bestOf),
             "--suppress-nst",
-            "-nth", "0.65",
+            "-nth", String(format: "%.2f", noSpeechThreshold),
             "--prompt", prompt
         ]
         if translate {
             args.append("-tr")
         }
+        if let vadModelPath, !vadModelPath.isEmpty {
+            args.append(contentsOf: [
+                "--vad",
+                "--vad-model", vadModelPath,
+                "-vt", "0.45",
+                "-vspd", "200",
+                "-vsd", "300",
+                "-vmsd", "25",
+                "-vp", "150"
+            ])
+        }
         return args
     }
 
     private func transcribeWithLocalWhisperTyped(audio: Data) async -> Result<String, CloudASRError> {
-        guard let modelPath = ModelDownloadManager.shared.activeModelPath else {
+        await transcribeLocalWhisper(
+            audio: audio,
+            flavor: settings.whisperModelFlavor,
+            language: settings.language,
+            aiPromptMode: settings.aiPromptMode,
+            useVAD: true,
+            beamSize: 3,
+            bestOf: 3,
+            noSpeechThreshold: 0.60,
+            maxContext: 0
+        )
+    }
+
+    /// Explicit local Whisper transcription entry point that does NOT mutate global
+    /// `AppSettings`, enabling History / MenuBar re-transcription with any flavor,
+    /// language, beam size, or VAD toggle.
+    func transcribeLocalWhisper(
+        audio: Data,
+        flavor: WhisperModelFlavor,
+        language: ASRLanguage,
+        aiPromptMode: AIPromptMode = .off,
+        useVAD: Bool = true,
+        beamSize: Int = 3,
+        bestOf: Int = 3,
+        noSpeechThreshold: Double = 0.60,
+        maxContext: Int = 0
+    ) async -> Result<String, CloudASRError> {
+        guard let modelPath = ModelDownloadManager.shared.activeModelPath(for: flavor) else {
             AppLogger.shared.logPipeline(
                 stage: "whisper",
                 code: "missing_model",
                 action: "model_failed",
-                reason: "model_path_nil"
+                reason: "model_path_nil flavor=\(flavor.rawValue)"
             )
             return .failure(.missingModel)
         }
 
-        let lang = Self.localWhisperLanguageArgument(for: settings.language)
-        let baseCodingPrompt = "npm run build, Sidebar.tsx, handleClick, git status --short, docker compose up -d, .env, origin main, cargo, npx, API, JSON, URL, camelCase, snake_case, TypeScript, React, Python, commit, deploy"
+        let lang = Self.localWhisperLanguageArgument(for: language)
+        let baseCodingPrompt = Self.localWhisperBasePrompt(for: language)
         let customTerms = settings.parsedGlossaryTerms
         let codingPrompt = CodeLexiconNormalizer.combinedWhisperPrompt(basePrompt: baseCodingPrompt, customTerms: customTerms)
-        let shouldTranslate = (settings.aiPromptMode != .off) && (settings.whisperModelFlavor.supportsTranslation)
+        let shouldTranslate = (aiPromptMode != .off) && (flavor.supportsTranslation)
+        let vadModelPath = useVAD ? ModelDownloadManager.shared.vadModelPath : nil
+
+        let options = WhisperInferenceOptions(
+            language: lang,
+            prompt: codingPrompt,
+            translate: shouldTranslate,
+            useVAD: useVAD,
+            beamSize: beamSize,
+            bestOf: bestOf,
+            noSpeechThreshold: noSpeechThreshold,
+            maxContext: maxContext
+        )
 
         // Fast path: warm loopback whisper-server keeps Metal kernels & model resident (~0.5-1.0s).
         if let warmResult = await LocalWhisperServerManager.shared.transcribe(
             audio: audio,
             modelPath: modelPath,
-            language: lang,
-            prompt: codingPrompt,
-            translate: shouldTranslate
+            options: options,
+            vadModelPathOverride: vadModelPath
         ) {
             return warmResult
         }
@@ -727,8 +793,10 @@ final class CloudASR {
         process.executableURL = URL(fileURLWithPath: whisperBin)
         let binDir = URL(fileURLWithPath: whisperBin).deletingLastPathComponent()
         if let resourceURL, binDir.path.hasPrefix(resourceURL.path) {
+            // Bundled libggml resolves backend plugins from @executable_path (binDir).
+            // Clear GGML_BACKEND_PATH so external overrides cannot mix incompatible backends/libomp.
             var env = ProcessInfo.processInfo.environment
-            env["GGML_BACKEND_PATH"] = binDir.path
+            env.removeValue(forKey: "GGML_BACKEND_PATH")
             process.environment = env
         }
         process.arguments = Self.localWhisperCLIArguments(
@@ -736,7 +804,12 @@ final class CloudASR {
             wavPath: tmpWav.path,
             language: lang,
             prompt: codingPrompt,
-            translate: shouldTranslate
+            translate: shouldTranslate,
+            vadModelPath: vadModelPath,
+            beamSize: beamSize,
+            bestOf: bestOf,
+            noSpeechThreshold: noSpeechThreshold,
+            maxContext: maxContext
         )
 
         let pipe = Pipe()
@@ -825,7 +898,7 @@ final class CloudASR {
         let rawOutput = String(data: outData, encoding: .utf8) ?? ""
 
         let lines = rawOutput.split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { CodeLexiconNormalizer.stripWhisperTimestamps(String($0)) }
             .filter { line in
                 !line.isEmpty &&
                 !line.hasPrefix("whisper_") &&

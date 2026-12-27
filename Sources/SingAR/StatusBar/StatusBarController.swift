@@ -114,7 +114,7 @@ final class StatusBarController {
         renderButton()
         DictationHistory.shared.reload()
         let pop = NSPopover()
-        pop.contentSize = NSSize(width: 290, height: 420)
+        pop.contentSize = NSSize(width: 310, height: 480)
         pop.behavior = .transient
         pop.animates = true
         pop.contentViewController = NSHostingController(rootView: MenuBarView())
@@ -151,11 +151,11 @@ final class StatusBarController {
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             button.alphaValue = 0.2
-        }, completionHandler: {
+        }, completionHandler: { [weak self] in
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.15
                 button.alphaValue = 1.0
-            }, completionHandler: {
+            }, completionHandler: { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     self?.renderButton(animated: true)
                 }

@@ -4,8 +4,9 @@ import AppKit
 struct MenuBarView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var history = DictationHistory.shared
+    @ObservedObject private var retranscriber = RetranscriptionService.shared
     @State private var isHistoryExpanded = false
-    @State private var copiedIndex: Int?
+    @State private var copiedID: String?
     @State private var allPermissionsGranted = PermissionChecker.shared.allGranted
 
     // Status Dot Color & Text
@@ -30,10 +31,9 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 11) {
             // Header: Status glyph + App name + Play/Pause & Power buttons
             HStack(spacing: 10) {
-                // Microphone icon with status dot
                 ZStack(alignment: .bottomTrailing) {
                     ZStack {
                         Circle()
@@ -44,7 +44,6 @@ struct MenuBarView: View {
                             .foregroundColor(settings.enabled ? Color.brandAccent : Color.secondary)
                     }
 
-                    // Always-visible status dot
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 9, height: 9)
@@ -70,9 +69,7 @@ struct MenuBarView: View {
 
                 Spacer()
 
-                // Top-Right Control Buttons (Play/Pause + Mute/Unmute + Power)
                 HStack(spacing: 6) {
-                    // Mute / Unmute Sounds Button
                     Button {
                         settings.playSoundEffects.toggle()
                     } label: {
@@ -86,7 +83,6 @@ struct MenuBarView: View {
                     .buttonStyle(.plain)
                     .help(settings.playSoundEffects ? "Звуковые сигналы включены (клик чтобы отключить)" : "Звуковые сигналы отключены (клик чтобы включить)")
 
-                    // Play / Pause Button
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             settings.enabled.toggle()
@@ -102,7 +98,6 @@ struct MenuBarView: View {
                     .buttonStyle(.plain)
                     .help(settings.enabled ? "Поставить на паузу (не реагировать на хоткей)" : "Возобновить работу")
 
-                    // Power / Quit Button
                     Button {
                         NSApp.terminate(nil)
                     } label: {
@@ -122,7 +117,6 @@ struct MenuBarView: View {
 
             // Interactive Hotkey & Mode Configuration
             VStack(spacing: 8) {
-                // Hotkey Switcher
                 HStack {
                     Label("Хоткей", systemImage: "keyboard")
                         .font(.system(size: 12))
@@ -143,7 +137,6 @@ struct MenuBarView: View {
                     .fixedSize()
                 }
 
-                // Mode Switcher
                 HStack {
                     Label("Режим", systemImage: "hand.tap")
                         .font(.system(size: 12))
@@ -166,7 +159,6 @@ struct MenuBarView: View {
 
                 Divider()
 
-                // Engine Switcher
                 HStack {
                     Label("Движок", systemImage: "cpu")
                         .font(.system(size: 12))
@@ -193,7 +185,6 @@ struct MenuBarView: View {
                     .fixedSize()
                 }
 
-                // AI Prompting Switcher
                 let aiPromptSupported = (settings.cloudModel == .gemini35Transcribe)
                     || (settings.cloudModel == .localWhisperTurbo && settings.whisperModelFlavor.supportsTranslation)
                 HStack {
@@ -223,6 +214,28 @@ struct MenuBarView: View {
             .background(Color.brandCard)
             .cornerRadius(8)
 
+            // Last Recording Quick Re-Transcribe Card
+            if let latest = history.latestEntryWithAudio {
+                lastRecordingCard(latest)
+            }
+
+            // Retranscription status banner
+            if let banner = retranscriber.lastBannerMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: retranscriber.lastBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 10))
+                    Text(banner)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(2)
+                }
+                .foregroundColor(retranscriber.lastBannerIsError ? .red : Color.brandGreen)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((retranscriber.lastBannerIsError ? Color.red : Color.brandGreen).opacity(0.12))
+                .cornerRadius(6)
+            }
+
             // Collapsible History View
             if isHistoryExpanded {
                 VStack(alignment: .leading, spacing: 6) {
@@ -231,7 +244,7 @@ struct MenuBarView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text("Нажмите для копирования")
+                        Text("Клик — копировать")
                             .font(.system(size: 9))
                             .foregroundColor(.secondary.opacity(0.7))
 
@@ -269,44 +282,13 @@ struct MenuBarView: View {
                     } else {
                         ScrollView {
                             VStack(spacing: 5) {
-                                ForEach(Array(entries.enumerated()), id: \.element.id) { index, item in
-                                    Button {
-                                        copyToClipboard(item.text, at: index)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack {
-                                                Text(formatTime(item.timestamp))
-                                                    .font(.system(size: 9))
-                                                    .foregroundColor(.secondary)
-                                                Spacer()
-                                                if copiedIndex == index {
-                                                    Text("Скопировано!")
-                                                        .font(.system(size: 9, weight: .bold))
-                                                        .foregroundColor(Color.brandGreen)
-                                                } else {
-                                                    Text("\(item.latencyMs)мс")
-                                                        .font(.system(size: 9))
-                                                        .foregroundColor(.secondary.opacity(0.6))
-                                                }
-                                            }
-
-                                            Text(item.text)
-                                                .font(.system(size: 11))
-                                                .foregroundColor(.primary)
-                                                .lineLimit(2)
-                                                .multilineTextAlignment(.leading)
-                                        }
-                                        .padding(6)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(copiedIndex == index ? Color.brandGreen.opacity(0.12) : Color.brandCard)
-                                        .cornerRadius(6)
-                                    }
-                                    .buttonStyle(.plain)
+                                ForEach(entries) { item in
+                                    recentHistoryRow(item)
                                 }
                             }
                             .padding(.vertical, 2)
                         }
-                        .frame(minHeight: 90, maxHeight: 170)
+                        .frame(minHeight: 90, maxHeight: 175)
                     }
                 }
                 .transition(.opacity)
@@ -314,7 +296,7 @@ struct MenuBarView: View {
 
             Divider()
 
-            // Footer action buttons (2 buttons 50/50 width)
+            // Footer action buttons
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.22)) {
@@ -347,26 +329,252 @@ struct MenuBarView: View {
             }
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 310)
         .onAppear {
             history.reload()
             allPermissionsGranted = PermissionChecker.shared.allGranted
         }
     }
 
-    private func copyToClipboard(_ text: String, at index: Int) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        withAnimation {
-            copiedIndex = index
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            if copiedIndex == index {
-                withAnimation {
-                    copiedIndex = nil
+    // MARK: - Last Recording Card
+
+    private func lastRecordingCard(_ entry: DictationHistoryEntry) -> some View {
+        let isRunning = retranscriber.activeEntryID == entry.id
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color.brandAccent)
+                Text("Последняя запись")
+                    .font(.system(size: 11, weight: .semibold))
+                if let dur = entry.durationMs, dur > 0 {
+                    Text(formatDuration(dur))
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06))
+                        .cornerRadius(3)
+                }
+                if entry.effectiveStatus != .inserted {
+                    statusBadge(entry.effectiveStatus)
+                }
+                Spacer()
+                if let count = entry.retranscribedCount, count > 0 {
+                    Text("↻×\(count)")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(Color.brandAccent)
+                }
+            }
+
+            if entry.text.isEmpty {
+                Text("Аудио сохранено — нажмите «Перерасшифровать»")
+                    .font(.system(size: 10))
+                    .italic()
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            } else {
+                Text(entry.text)
+                    .font(.system(size: 11))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    retranscriber.retranscribe(entryID: entry.id, preset: .standard, autoCopy: true)
+                } label: {
+                    HStack(spacing: 4) {
+                        if isRunning {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(isRunning ? "Расшифровка…" : "Перерасшифровать")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 8)
+                    .background(Color.brandAccent.opacity(0.16))
+                    .foregroundColor(Color.brandAccent)
+                    .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .disabled(retranscriber.isBusy)
+
+                Menu {
+                    ForEach(RetranscribePreset.allCases) { preset in
+                        let disabledAlt = (preset == .alternateModel && !retranscriber.canUseAlternateModel())
+                        Button(preset.title(currentFlavor: settings.whisperModelFlavor)) {
+                            retranscriber.retranscribe(entryID: entry.id, preset: preset, autoCopy: true)
+                        }
+                        .disabled(disabledAlt)
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 26, height: 24)
+                        .background(Color.primary.opacity(0.06))
+                        .cornerRadius(6)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(retranscriber.isBusy)
+                .help("Варианты перегенерации (модель / язык / без VAD)")
+
+                if !entry.text.isEmpty {
+                    Button {
+                        copyToClipboard(entry.text, id: entry.id)
+                    } label: {
+                        Image(systemName: copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(copiedID == entry.id ? Color.brandGreen : .secondary)
+                            .frame(width: 26, height: 24)
+                            .background(Color.primary.opacity(0.06))
+                            .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Копировать текст")
                 }
             }
         }
+        .padding(9)
+        .background(Color.brandCard)
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.brandAccent.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Recent History Row
+
+    private func recentHistoryRow(_ item: DictationHistoryEntry) -> some View {
+        let hasAudio = RecordingStore.shared.hasAudio(fileName: item.audioFileName)
+        let isRunning = retranscriber.activeEntryID == item.id
+
+        return HStack(alignment: .center, spacing: 6) {
+            Button {
+                if !item.text.isEmpty {
+                    copyToClipboard(item.text, id: item.id)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(formatTime(item.timestamp))
+                            .font(.system(size: 9))
+                            .foregroundColor(.secondary)
+                        if let dur = item.durationMs, dur > 0 {
+                            Text("· \(formatDuration(dur))")
+                                .font(.system(size: 9))
+                                .foregroundColor(.secondary.opacity(0.75))
+                        }
+                        if item.effectiveStatus != .inserted {
+                            statusBadge(item.effectiveStatus)
+                        }
+                        Spacer()
+                        if copiedID == item.id {
+                            Text("Скопировано!")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(Color.brandGreen)
+                        } else if item.latencyMs > 0 {
+                            Text("\(item.latencyMs)мс")
+                                .font(.system(size: 9))
+                                .foregroundColor(.secondary.opacity(0.6))
+                        }
+                    }
+
+                    if item.text.isEmpty {
+                        Text("Нет текста — можно перерасшифровать")
+                            .font(.system(size: 10))
+                            .italic()
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(item.text)
+                            .font(.system(size: 11))
+                            .foregroundColor(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            if hasAudio {
+                Button {
+                    retranscriber.retranscribe(entryID: item.id, preset: .standard, autoCopy: true)
+                } label: {
+                    if isRunning {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.7)
+                            .frame(width: 22, height: 22)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Color.brandAccent)
+                            .frame(width: 22, height: 22)
+                            .background(Color.brandAccent.opacity(0.12))
+                            .cornerRadius(5)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(retranscriber.isBusy)
+                .help("Перерасшифровать эту запись заново")
+            }
+        }
+        .padding(6)
+        .background(copiedID == item.id ? Color.brandGreen.opacity(0.12) : Color.brandCard)
+        .cornerRadius(6)
+    }
+
+    private func statusBadge(_ status: DictationEntryStatus) -> some View {
+        let color: Color = {
+            switch status {
+            case .inserted:          return Color.brandGreen
+            case .copiedNotInserted: return Color.brandAmber
+            case .emptyResult, .failed: return .red
+            case .cancelled:         return .secondary
+            }
+        }()
+        return Text(status.shortLabel)
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.14))
+            .cornerRadius(3)
+    }
+
+    private func copyToClipboard(_ text: String, id: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        withAnimation {
+            copiedID = id
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if copiedID == id {
+                withAnimation {
+                    copiedID = nil
+                }
+            }
+        }
+    }
+
+    private func formatDuration(_ ms: Int) -> String {
+        let totalSec = max(1, ms / 1_000)
+        if totalSec < 60 {
+            return "\(totalSec)с"
+        }
+        return "\(totalSec / 60)м \(totalSec % 60)с"
     }
 
     private func formatTime(_ date: Date) -> String {

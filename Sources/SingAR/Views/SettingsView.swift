@@ -410,6 +410,18 @@ struct SettingsView: View {
                         Divider()
 
                         VStack(alignment: .leading, spacing: 3) {
+                            Toggle("Голосовые команды («новая строка», «точка», «таб»)", isOn: $settings.voiceCommands)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 12))
+                            Text("По умолчанию выключено, чтобы обычные слова в речи не заменялись символами пунктуации.")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                                .padding(.leading, 18)
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 3) {
                             Toggle("Live-ввод: отображать слова прямо во время речи", isOn: $settings.livePartials)
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 12))
@@ -528,6 +540,16 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.bordered)
 
+                            Button(action: {
+                                let dir = RecordingStore.shared.directory
+                                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(dir)
+                            }) {
+                                Label("Аудио (\(RecordingStore.shared.formattedStorageSummary()))", systemImage: "waveform")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.bordered)
+
                             Spacer()
 
                             Button(action: {
@@ -636,6 +658,49 @@ struct SettingsView: View {
             ForEach(WhisperModelFlavor.allCases, id: \.self) { flavor in
                 whisperFlavorCard(flavor: flavor)
             }
+
+            // Silero VAD status card
+            HStack(spacing: 8) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(modelManager.isVADModelInstalled ? Color.brandGreen : Color.brandAmber)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Silero VAD v6.2 (умная нарезка длинной речи)")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Режет аудио по паузам речи — устраняет пропуски на 30с-границах и галлюцинации.")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                if modelManager.isVADModelInstalled {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(Color.brandGreen)
+                        Text("Активен")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Color.brandGreen)
+                    }
+                } else if modelManager.isDownloadingVAD {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Button("Скачать (0.9 МБ)") {
+                        modelManager.ensureVADModelInstalledIfNeeded()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.025))
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.brandBorder, lineWidth: 1)
+            )
         }
     }
 

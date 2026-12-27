@@ -10,8 +10,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent duplicate SingAR bundles from competing for hotkeys, microphone, and logs.
+        if !AppLogger.isRunningTests && !SingleInstanceGuard.shared.acquire() {
+            AppLogger.shared.log("⚠️ Another SingAR instance is already running — terminating duplicate")
+            NSApp.terminate(nil)
+            return
+        }
+
         // Run as accessory app (menu-bar only, no Dock icon)
         NSApp.setActivationPolicy(.accessory)
+
+        // Ensure Silero VAD model (~885 KB) is installed in the background for reliable long dictations.
+        ModelDownloadManager.shared.ensureVADModelInstalledIfNeeded()
 
         // Initialize UI & Core subsystems
         statusBar = StatusBarController()
@@ -98,5 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey?.uninstall()
         dictation?.resumeMediaIfNeeded()
         LocalWhisperServerManager.shared.stop(reason: "app_terminate")
+        SingleInstanceGuard.shared.release()
     }
 }

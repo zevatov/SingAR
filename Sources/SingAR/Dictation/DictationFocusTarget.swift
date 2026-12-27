@@ -155,6 +155,36 @@ final class DictationFocusTargetGate {
         return nil
     }
 
+    /// Multitasking-safe insertion check (`stopOnFocusLoss == false`, no live draft).
+    /// Remains strictly fail-closed: requires matching session generation, trusted AX,
+    /// no secure event input, a settable whitelisted editable role, and the SAME
+    /// captured `PID` — while tolerating benign window-title/geometry drift (e.g., an
+    /// Electron/browser tab badge or layout reflow during a multi-minute dictation).
+    func canInsertInMultitasking(generation: Int) -> FocusTargetDenial? {
+        guard generation == capturedGeneration, capturedPID != nil, capturedIdentity != nil else {
+            return .generationStale
+        }
+        guard probe.isProcessTrusted() else { return .axUnavailable }
+        guard !probe.isSecureEventInput() else { return .secureInput }
+        guard let facts = probe.readFocusedFacts() else {
+            return .noFocusedElement
+        }
+        guard facts.isValueSettable else {
+            return .noFocusedElement
+        }
+        guard Self.isEditableRole(facts.identity.role) else {
+            return .foreignTarget
+        }
+        guard facts.pid == capturedPID else {
+            return .foreignTarget
+        }
+        return nil
+    }
+
+    var isSecureInputActive: Bool {
+        probe.isSecureEventInput()
+    }
+
     /// Destructive plan: proves ownership of the session's live-typed text
     /// before ANY backspace/replacement. The caret must sit at the end of the
     /// owned window (empty selection), and the editor value inside that window

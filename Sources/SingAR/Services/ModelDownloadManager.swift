@@ -14,6 +14,12 @@ final class ModelDownloadManager: NSObject, ObservableObject, URLSessionDownload
     /// G1-1: официальный SHA256 модели ggml-large-v3-turbo.bin от ggerganov/whisper.cpp (HuggingFace LFS).
     static let expectedSHA256: String? = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
 
+    /// Silero VAD v6.2.0 GGML model (~885 KB) used by whisper-server/whisper-cli `--vad`
+    /// to segment long dictations cleanly on natural speech pauses and eliminate 30s-window drops.
+    static let vadModelFileName = "ggml-silero-v6.2.0.bin"
+    static let vadDownloadURL = URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin")!
+    static let vadExpectedSHA256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+
     enum ModelStatus: Equatable {
         case notDownloaded
         case downloading(progress: Double)
@@ -43,9 +49,13 @@ final class ModelDownloadManager: NSObject, ObservableObject, URLSessionDownload
     @Published private(set) var status: ModelStatus = .notDownloaded
     @Published private(set) var downloadingFlavor: WhisperModelFlavor?
     @Published private(set) var flavorErrors: [WhisperModelFlavor: String] = [:]
+    @Published private(set) var isVADModelInstalled: Bool = false
+    @Published private(set) var isDownloadingVAD: Bool = false
+    @Published private(set) var vadError: String?
 
     private var downloadTask: URLSessionDownloadTask?
     private var segmentedTask: Task<Void, Never>?
+    private var vadDownloadTask: Task<Void, Never>?
     private var activeDownloadSessionID: UUID?
 
     private lazy var urlSession: URLSession = {
@@ -178,6 +188,11 @@ final class ModelDownloadManager: NSObject, ObservableObject, URLSessionDownload
     }
 
     func refreshStatus() {
+        isVADModelInstalled = (vadModelPath != nil)
+        if isVADModelInstalled {
+            vadError = nil
+        }
+
         for flavor in WhisperModelFlavor.allCases where pathForFlavor(flavor) != nil {
             flavorErrors[flavor] = nil
             clearResumeData(for: flavor)
@@ -198,6 +213,107 @@ final class ModelDownloadManager: NSObject, ObservableObject, URLSessionDownload
             status = .error(err)
         } else {
             status = .notDownloaded
+        }
+    }
+
+    /// Resolves the Silero VAD GGML model path across Application Support, app bundle Resources,
+    /// and local dev directory. Returns `nil` when unavailable (graceful fallback without `--vad`).
+    var vadModelPath: String? {
+        let appSupportFile = modelsDirectory.appendingPathComponent(Self.vadModelFileName)
+        if FileManager.default.fileExists(atPath: appSupportFile.path) {
+            return appSupportFile.path
+        }
+        if let bundledInWhisper = Bundle.main.resourceURL?
+            .appendingPathComponent("whisper/\(Self.vadModelFileName)"),
+           FileManager.default.fileExists(atPath: bundledInWhisper.path) {
+            return bundledInWhisper.path
+        }
+        let baseName = Self.vadModelFileName.replacingOccurrences(of: ".bin", with: "")
+        if let bundled = Bundle.main.url(forResource: baseName, withExtension: "bin") {
+            return bundled.path
+        }
+        let devModel = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("models/\(Self.vadModelFileName)")
+        if FileManager.default.fileExists(atPath: devModel.path) {
+            return devModel.path
+        }
+        return nil
+    }
+
+    /// Downloads Silero VAD v6.2.0 (~885 KB) in the background if not yet present,
+    /// verifying SHA-256 before moving into place. Silent no-op during unit tests.
+    func ensureVADModelInstalledIfNeeded() {
+        guard !AppLogger.isRunningTests else { return }
+        if vadModelPath != nil {
+            DispatchQueue.main.async {
+                self.isVADModelInstalled = true
+                self.vadError = nil
+            }
+            return
+        }
+        guard vadDownloadTask == nil else { return }
+        DispatchQueue.main.async {
+            self.isDownloadingVAD = true
+            self.vadError = nil
+        }
+
+        vadDownloadTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            defer {
+                DispatchQueue.main.async {
+                    self.vadDownloadTask = nil
+                    self.isDownloadingVAD = false
+                }
+            }
+
+            do {
+                var req = URLRequest(url: Self.vadDownloadURL)
+                req.timeoutInterval = 30
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    AppLogger.shared.logPipeline(
+                        stage: "vad_model",
+                        code: "http_\(status)",
+                        action: "download_failed",
+                        reason: "silero_vad_http_error"
+                    )
+                    DispatchQueue.main.async {
+                        self.vadError = "HTTP \(status)"
+                    }
+                    return
+                }
+                guard Self.verifySHA256(data: data, expected: Self.vadExpectedSHA256) else {
+                    AppLogger.shared.logPipeline(
+                        stage: "vad_model",
+                        code: "sha256_mismatch",
+                        action: "download_rejected",
+                        reason: "len=\(data.count)"
+                    )
+                    DispatchQueue.main.async {
+                        self.vadError = "Ошибка целостности (SHA256)"
+                    }
+                    return
+                }
+                try FileManager.default.createDirectory(at: self.modelsDirectory, withIntermediateDirectories: true)
+                let dst = self.modelsDirectory.appendingPathComponent(Self.vadModelFileName)
+                try data.write(to: dst, options: .atomic)
+                AppLogger.shared.log("✅ Silero VAD model installed (\(data.count) bytes)")
+                DispatchQueue.main.async {
+                    self.isVADModelInstalled = true
+                    self.vadError = nil
+                }
+            } catch {
+                AppLogger.shared.logPipeline(
+                    stage: "vad_model",
+                    code: "download_failed",
+                    action: "fallback_no_vad",
+                    reason: AppLogger.sanitizedError(error)
+                )
+                DispatchQueue.main.async {
+                    self.vadError = "Не удалось скачать VAD"
+                }
+            }
         }
     }
 

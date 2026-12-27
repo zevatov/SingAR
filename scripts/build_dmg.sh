@@ -174,6 +174,22 @@ if [ -n "$WHISPER_CLI_SRC" ] || [ -n "$WHISPER_SERVER_SRC" ]; then
         fi
     done
 
+    # Bundle Silero VAD v6.2.0 (~885 KB) when present so long-dictation VAD works offline out-of-the-box
+    VAD_SRC=""
+    for candidate in \
+        "$ROOT/models/ggml-silero-v6.2.0.bin" \
+        "$HOME/Library/Application Support/SingAR/models/ggml-silero-v6.2.0.bin"; do
+        if [ -f "$candidate" ]; then
+            VAD_SRC="$candidate"
+            break
+        fi
+    done
+    if [ -n "$VAD_SRC" ]; then
+        echo "==> Bundling Silero VAD v6.2.0 from $VAD_SRC..."
+        cp "$VAD_SRC" "$WHISPER_DST/ggml-silero-v6.2.0.bin"
+        chmod 644 "$WHISPER_DST/ggml-silero-v6.2.0.bin"
+    fi
+
     # Rewrite Homebrew paths to @loader_path / @executable_path so the app works without Homebrew
     for exe in "$WHISPER_DST/whisper-cli" "$WHISPER_DST/whisper-server"; do
         [ -f "$exe" ] || continue
@@ -192,6 +208,31 @@ if [ -n "$WHISPER_CLI_SRC" ] || [ -n "$WHISPER_SERVER_SRC" ]; then
             fi
         done
     done
+
+    # Neutralize Homebrew's baked-in GGML_BACKEND_DIR inside bundled libggml.1.dylib
+    # so ggml_backend_load_all() always loads backends from @executable_path (this bundle)
+    # instead of dlopen-ing Homebrew's libggml-cpu-*.so + a second libomp.dylib (which causes
+    # OpenMP collision SIGSEGV inside Silero VAD on Macs that also have Homebrew ggml installed).
+    if [ -f "$WHISPER_DST/libggml.1.dylib" ]; then
+        python3 - "$WHISPER_DST/libggml.1.dylib" <<'PY'
+import re, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+pattern = re.compile(rb"/(?:opt/homebrew|usr/local)/(?:Cellar|opt)/ggml/[^\x00]+")
+matches = list(pattern.finditer(data))
+for m in matches:
+    orig = m.group(0)
+    prefix = b"/nonexistent/"
+    repl = (prefix + b"singar-ggml-" + b"x" * len(orig))[:len(orig)]
+    if len(orig) < len(prefix):
+        repl = b"/" + b"x" * (len(orig) - 1)
+    assert len(repl) == len(orig)
+    data[m.start():m.end()] = repl
+if matches:
+    open(path, "wb").write(data)
+    print(f"==> Isolated bundled libggml.1.dylib ({len(matches)} Homebrew backend path(s) neutralized)")
+PY
+    fi
 
     echo "==> Bundled whisper files:"
     ls -lh "$WHISPER_DST"

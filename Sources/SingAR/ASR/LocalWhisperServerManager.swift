@@ -2,6 +2,18 @@ import Foundation
 import AppKit
 import Darwin
 
+/// Per-request decoding options for local `whisper-server` / `whisper-cli`.
+struct WhisperInferenceOptions: Equatable, Sendable {
+    var language: String
+    var prompt: String
+    var translate: Bool
+    var useVAD: Bool = true
+    var beamSize: Int = 3
+    var bestOf: Int = 3
+    var noSpeechThreshold: Double = 0.60
+    var maxContext: Int = 0
+}
+
 /// Manages a warm, loopback-only (`127.0.0.1`) `whisper-server` subprocess so
 /// Apple Silicon Metal shaders and model weights stay resident between dictations
 /// (cutting typical local ASR latency from ~4.6 s cold-start down to <1 s).
@@ -11,18 +23,23 @@ import Darwin
 /// - Automatically unloads after `idleTimeoutSeconds` (5 min) of inactivity,
 ///   on Mac sleep (`NSWorkspace.willSleepNotification`), and on app termination.
 /// - Seamlessly falls back to `whisper-cli` if `whisper-server` is missing or unhealthy.
-final class LocalWhisperServerManager {
+final class LocalWhisperServerManager: @unchecked Sendable {
     static let shared = LocalWhisperServerManager()
 
     private static let idleTimeoutSeconds: TimeInterval = 5 * 60
     private static let startupTimeoutSeconds: TimeInterval = 18.0
     private static let inferenceTimeoutSeconds: TimeInterval = 120.0
 
+    private struct ServerConfig: Equatable, Sendable {
+        let modelPath: String
+        let vadModelPath: String?
+    }
+
     private let lock = NSLock()
     private var process: Process?
-    private var activeModelPath: String?
+    private var activeConfig: ServerConfig?
     private var activePort: UInt16 = 0
-    private var inFlightStartup: (modelPath: String, task: Task<UInt16?, Never>)?
+    private var inFlightStartup: (config: ServerConfig, task: Task<UInt16?, Never>)?
     private var idleWorkItem: DispatchWorkItem?
     private let session: URLSession
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -74,9 +91,11 @@ final class LocalWhisperServerManager {
         guard AppSettings.shared.cloudModel == .localWhisperTurbo else { return }
         guard let modelPath = ModelDownloadManager.shared.activeModelPath else { return }
         guard Self.findServerBinary() != nil else { return }
+        let vadPath = ModelDownloadManager.shared.vadModelPath
+        let config = ServerConfig(modelPath: modelPath, vadModelPath: vadPath)
 
         Task.detached(priority: .utility) { [weak self] in
-            _ = await self?.ensureRunning(modelPath: modelPath)
+            _ = await self?.ensureRunning(config: config)
         }
     }
 
@@ -90,9 +109,29 @@ final class LocalWhisperServerManager {
         prompt: String,
         translate: Bool
     ) async -> Result<String, CloudASRError>? {
+        await transcribe(
+            audio: audio,
+            modelPath: modelPath,
+            options: WhisperInferenceOptions(language: language, prompt: prompt, translate: translate)
+        )
+    }
+
+    /// Extended transcription entry point supporting per-request Silero VAD toggling,
+    /// beam size, no-speech threshold, and context window control (used by both live
+    /// finalization and History re-transcription).
+    func transcribe(
+        audio: Data,
+        modelPath: String,
+        options: WhisperInferenceOptions,
+        vadModelPathOverride: String? = nil
+    ) async -> Result<String, CloudASRError>? {
         guard !AppLogger.isRunningTests else { return nil }
         guard Self.findServerBinary() != nil else { return nil }
-        guard let port = await ensureRunning(modelPath: modelPath) else { return nil }
+        let effectiveVADPath: String? = options.useVAD
+            ? (vadModelPathOverride ?? ModelDownloadManager.shared.vadModelPath)
+            : nil
+        let config = ServerConfig(modelPath: modelPath, vadModelPath: effectiveVADPath)
+        guard let port = await ensureRunning(config: config) else { return nil }
 
         guard let url = URL(string: "http://127.0.0.1:\(port)/inference") else { return nil }
 
@@ -100,9 +139,7 @@ final class LocalWhisperServerManager {
         let body = Self.buildMultipartBody(
             boundary: boundary,
             wavData: audio,
-            language: language,
-            prompt: prompt,
-            translate: translate
+            options: options
         )
 
         var req = URLRequest(url: url)
@@ -134,7 +171,7 @@ final class LocalWhisperServerManager {
 
             let rawText = Self.extractText(from: data) ?? ""
             let lines = rawText.split(separator: "\n")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map { CodeLexiconNormalizer.stripWhisperTimestamps(String($0)) }
                 .filter { line in
                     !line.isEmpty && !CodeLexiconNormalizer.isHallucinationLine(line)
                 }
@@ -144,7 +181,7 @@ final class LocalWhisperServerManager {
                     stage: "whisper_server",
                     code: "empty_output",
                     action: "empty_result",
-                    reason: "elapsed_ms=\(elapsed)"
+                    reason: "vad=\(effectiveVADPath != nil) elapsed_ms=\(elapsed)"
                 )
                 return .failure(.emptySpeech)
             }
@@ -161,7 +198,7 @@ final class LocalWhisperServerManager {
                 return .failure(.emptySpeech)
             }
 
-            AppLogger.shared.log("✅ localWhisper(warm): ok (\(elapsed)ms, rawLen=\(joined.count), outLen=\(normalized.count))")
+            AppLogger.shared.log("✅ localWhisper(warm): ok (\(elapsed)ms, vad=\(effectiveVADPath != nil), bs=\(options.beamSize), rawLen=\(joined.count), outLen=\(normalized.count))")
             return .success(normalized)
         } catch is CancellationError {
             return .failure(.cancelled)
@@ -187,7 +224,7 @@ final class LocalWhisperServerManager {
         inFlightStartup = nil
         let proc = process
         process = nil
-        activeModelPath = nil
+        activeConfig = nil
         activePort = 0
         lock.unlock()
 
@@ -215,30 +252,30 @@ final class LocalWhisperServerManager {
         case needsLaunch
     }
 
-    private func runningPortSnapshot(for modelPath: String) -> SnapshotState {
+    private func runningPortSnapshot(for config: ServerConfig) -> SnapshotState {
         lock.lock()
         defer { lock.unlock() }
-        if let startup = inFlightStartup, startup.modelPath == modelPath {
+        if let startup = inFlightStartup, startup.config == config {
             return .awaitingStartup(startup.task)
         }
-        if let proc = process, proc.isRunning, activeModelPath == modelPath, activePort != 0 {
+        if let proc = process, proc.isRunning, activeConfig == config, activePort != 0 {
             return .running(activePort)
         }
         return (process != nil || inFlightStartup != nil) ? .needsCleanupAndLaunch : .needsLaunch
     }
 
-    private func registerProcess(_ proc: Process, modelPath: String, port: UInt16) {
+    private func registerProcess(_ proc: Process, config: ServerConfig, port: UInt16) {
         lock.lock()
         process = proc
-        activeModelPath = modelPath
+        activeConfig = config
         activePort = port
         lock.unlock()
     }
 
-    private func ensureRunning(modelPath: String) async -> UInt16? {
-        switch runningPortSnapshot(for: modelPath) {
+    private func ensureRunning(config: ServerConfig) async -> UInt16? {
+        switch runningPortSnapshot(for: config) {
         case .awaitingStartup(let existingTask):
-            // Warm-up already loading weights/shaders for this model — wait for it
+            // Warm-up already loading weights/shaders for this config — wait for it
             // instead of treating a still-loading server as unhealthy and killing it.
             return await existingTask.value
         case .running(let port):
@@ -248,24 +285,24 @@ final class LocalWhisperServerManager {
             }
             stop(reason: "unhealthy")
         case .needsCleanupAndLaunch:
-            stop(reason: "model_changed_or_exited")
+            stop(reason: "config_changed_or_exited")
         case .needsLaunch:
             break
         }
 
         let startupTask = Task<UInt16?, Never> { [weak self] in
             guard let self else { return nil }
-            return await self.launchAndWaitUntilHealthy(modelPath: modelPath)
+            return await self.launchAndWaitUntilHealthy(config: config)
         }
-        setInFlightStartup(modelPath: modelPath, task: startupTask)
+        setInFlightStartup(config: config, task: startupTask)
         let port = await startupTask.value
         clearInFlightStartup(ifSameAs: startupTask)
         return port
     }
 
-    private func setInFlightStartup(modelPath: String, task: Task<UInt16?, Never>) {
+    private func setInFlightStartup(config: ServerConfig, task: Task<UInt16?, Never>) {
         lock.lock()
-        inFlightStartup = (modelPath, task)
+        inFlightStartup = (config, task)
         lock.unlock()
     }
 
@@ -277,7 +314,7 @@ final class LocalWhisperServerManager {
         lock.unlock()
     }
 
-    private func launchAndWaitUntilHealthy(modelPath: String) async -> UInt16? {
+    private func launchAndWaitUntilHealthy(config: ServerConfig) async -> UInt16? {
         guard let serverBin = Self.findServerBinary() else { return nil }
         guard let port = Self.allocateLoopbackPort() else { return nil }
 
@@ -285,11 +322,18 @@ final class LocalWhisperServerManager {
         proc.executableURL = URL(fileURLWithPath: serverBin)
         let binDir = URL(fileURLWithPath: serverBin).deletingLastPathComponent()
         if let resourceURL = Bundle.main.resourceURL, binDir.path.hasPrefix(resourceURL.path) {
+            // Bundled libggml loads backend plugins from @executable_path (binDir).
+            // Clear GGML_BACKEND_PATH (which expects a single .so file, not a directory)
+            // so external environment overrides cannot inject a conflicting backend/libomp.
             var env = ProcessInfo.processInfo.environment
-            env["GGML_BACKEND_PATH"] = binDir.path
+            env.removeValue(forKey: "GGML_BACKEND_PATH")
             proc.environment = env
         }
-        proc.arguments = Self.buildServerArguments(modelPath: modelPath, port: port)
+        proc.arguments = Self.buildServerArguments(
+            modelPath: config.modelPath,
+            port: port,
+            vadModelPath: config.vadModelPath
+        )
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
 
@@ -305,7 +349,7 @@ final class LocalWhisperServerManager {
             return nil
         }
 
-        registerProcess(proc, modelPath: modelPath, port: port)
+        registerProcess(proc, config: config, port: port)
 
         let startTime = Date()
         let deadline = startTime.addingTimeInterval(Self.startupTimeoutSeconds)
@@ -319,7 +363,7 @@ final class LocalWhisperServerManager {
             }
             if await isHealthy(port: port) {
                 let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
-                AppLogger.shared.log("🔥 whisper-server warm on 127.0.0.1:\(port) (\(elapsedMs)ms)")
+                AppLogger.shared.log("🔥 whisper-server warm on 127.0.0.1:\(port) (vad=\(config.vadModelPath != nil), \(elapsedMs)ms)")
                 scheduleIdleShutdown()
                 return port
             }
@@ -364,16 +408,33 @@ final class LocalWhisperServerManager {
 
     // MARK: - Pure Helpers (Unit-Testable)
 
-    static func buildServerArguments(modelPath: String, port: UInt16) -> [String] {
-        [
+    static func buildServerArguments(
+        modelPath: String,
+        port: UInt16,
+        vadModelPath: String? = nil
+    ) -> [String] {
+        var args = [
             "-m", modelPath,
             "--host", "127.0.0.1",
             "--port", String(port),
-            "-mc", "64",
-            "-nt",
+            "-mc", "0",
+            "-bs", "3",
+            "-bo", "3",
             "--suppress-nst",
-            "-nth", "0.65"
+            "-nth", "0.60"
         ]
+        if let vadModelPath, !vadModelPath.isEmpty {
+            args.append(contentsOf: [
+                "--vad",
+                "--vad-model", vadModelPath,
+                "-vt", "0.45",
+                "-vspd", "200",
+                "-vsd", "300",
+                "-vmsd", "25",
+                "-vp", "150"
+            ])
+        }
+        return args
     }
 
     static func buildMultipartBody(
@@ -382,6 +443,18 @@ final class LocalWhisperServerManager {
         language: String,
         prompt: String,
         translate: Bool
+    ) -> Data {
+        buildMultipartBody(
+            boundary: boundary,
+            wavData: wavData,
+            options: WhisperInferenceOptions(language: language, prompt: prompt, translate: translate)
+        )
+    }
+
+    static func buildMultipartBody(
+        boundary: String,
+        wavData: Data,
+        options: WhisperInferenceOptions
     ) -> Data {
         var body = Data()
         func appendField(_ name: String, _ value: String) {
@@ -397,17 +470,22 @@ final class LocalWhisperServerManager {
         body.append(Data("\r\n".utf8))
 
         appendField("response_format", "json")
-        appendField("language", language)
+        appendField("language", options.language)
         appendField("temperature", "0.0")
         appendField("temperature_inc", "0.2")
-        appendField("no_timestamps", "true")
+        appendField("no_timestamps", "false")
         appendField("suppress_nst", "true")
-        appendField("no_speech_thold", "0.65")
-        if translate {
+        appendField("max_context", String(options.maxContext))
+        appendField("beam_size", String(options.beamSize))
+        appendField("best_of", String(options.bestOf))
+        appendField("no_speech_thold", String(format: "%.2f", options.noSpeechThreshold))
+        appendField("entropy_thold", "2.40")
+        appendField("logprob_thold", "-1.00")
+        if options.translate {
             appendField("translate", "true")
         }
-        if !prompt.isEmpty {
-            appendField("prompt", prompt)
+        if !options.prompt.isEmpty {
+            appendField("prompt", options.prompt)
         }
 
         body.append(Data("--\(boundary)--\r\n".utf8))

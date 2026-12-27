@@ -1,5 +1,5 @@
 import AppKit
-import AVFoundation
+@preconcurrency import AVFoundation
 import ApplicationServices
 
 // MARK: - Этап 3: SessionLifecycle
@@ -280,9 +280,48 @@ extension DictationController {
         // generation so a stale finalize/late cleanup cannot reset it.
         cancelGate.cancel()
         let wasDictating = isDictating
+        let cancelledBuffers = wasDictating ? audio.capturedBuffers : []
+        let cancelledDurationMs = wasDictating ? Int(Date().timeIntervalSince(recordingStartedAt) * 1_000) : 0
+        let cancelledHadSignal = wasDictating && vad.hasAnySignal
+        let cancelledModel = Self.recordedModelName(
+            cloudModel: settings.cloudModel,
+            whisperFlavor: settings.whisperModelFlavor
+        )
+
         isDictating = false
         stopFocusMonitoring()
         audio.stop()
+        if wasDictating {
+            AppLogger.shared.logPipeline(
+                stage: "cancel",
+                action: "cancelled",
+                reason: "duration_ms=\(cancelledDurationMs) had_signal=\(cancelledHadSignal) buffers=\(cancelledBuffers.count)"
+            )
+            // Preserve audio >= 2s with real signal into History so an accidental Esc
+            // never destroys a long dictation permanently.
+            if cancelledDurationMs >= 2_000 && cancelledHadSignal && !cancelledBuffers.isEmpty && !AppLogger.isRunningTests {
+                let snapshot = DictationBufferSnapshot(buffers: cancelledBuffers)
+                let entryID = UUID().uuidString
+                let history = self.history
+                Task.detached(priority: .utility) {
+                    guard let wavData = WAVWriter.wavData(from: snapshot.buffers),
+                          let fileName = RecordingStore.shared.saveWAV(wavData, id: entryID) else { return }
+                    await MainActor.run {
+                        history.append(DictationHistoryEntry(
+                            id: entryID,
+                            timestamp: Date(),
+                            provider: "cancelled",
+                            model: cancelledModel,
+                            latencyMs: 0,
+                            text: "",
+                            audioFileName: fileName,
+                            durationMs: cancelledDurationMs,
+                            status: .cancelled
+                        ))
+                    }
+                }
+            }
+        }
         if Self.shouldPlayCancelSound(wasDictating: wasDictating) {
             SoundFeedback.stop()
         }
@@ -336,19 +375,23 @@ extension DictationController {
         focusCheckTimer?.invalidate()
         if settings.stopOnFocusLoss {
             focusCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                guard let self, self.isDictating else { return }
-                if let denial = self.focusTargetGate.canMutate(generation: self.sessionGeneration) {
-                    NSLog("[SingAR] focused target lost (\(denial.rawValue)) — stopping dictation")
-                    self.onFocusLost?()
-                    self.stopDictation()
+                Task { @MainActor [weak self] in
+                    guard let self, self.isDictating else { return }
+                    if let denial = self.focusTargetGate.canMutate(generation: self.sessionGeneration) {
+                        NSLog("[SingAR] focused target lost (\(denial.rawValue)) — stopping dictation")
+                        self.onFocusLost?()
+                        self.stopDictation()
+                    }
                 }
             }
         } else {
             focusCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
-                guard let self, self.isDictating else { return }
-                if !self.liveTypingSuppressedDueToFocusShift {
-                    if self.focusTargetGate.canMutate(generation: self.sessionGeneration) != nil {
-                        self.suppressLiveTypingDueToFocusShift()
+                Task { @MainActor [weak self] in
+                    guard let self, self.isDictating else { return }
+                    if !self.liveTypingSuppressedDueToFocusShift {
+                        if self.focusTargetGate.canMutate(generation: self.sessionGeneration) != nil {
+                            self.suppressLiveTypingDueToFocusShift()
+                        }
                     }
                 }
             }

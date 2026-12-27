@@ -308,24 +308,36 @@ final class BugfixRegressionTests: XCTestCase {
     }
 
     func testWhisperAntiLoopArgumentsAndMultipartBody() {
-        let serverArgs = LocalWhisperServerManager.buildServerArguments(modelPath: "/tmp/m.bin", port: 18080)
+        let serverArgs = LocalWhisperServerManager.buildServerArguments(
+            modelPath: "/tmp/m.bin",
+            port: 18080,
+            vadModelPath: "/tmp/silero.bin"
+        )
         XCTAssertTrue(serverArgs.contains("-mc"))
-        XCTAssertTrue(serverArgs.contains("64"))
+        XCTAssertTrue(serverArgs.contains("0"))
+        XCTAssertFalse(serverArgs.contains("-nt"), "Timestamps must remain enabled internally so Whisper anchors 30s windows cleanly")
         XCTAssertFalse(serverArgs.contains("--no-fallback"))
+        XCTAssertTrue(serverArgs.contains("-bs"))
+        XCTAssertTrue(serverArgs.contains("--vad"))
+        XCTAssertTrue(serverArgs.contains("--vad-model"))
+        XCTAssertTrue(serverArgs.contains("/tmp/silero.bin"))
 
         let cliArgs = CloudASR.localWhisperCLIArguments(
             modelPath: "/tmp/m.bin",
             wavPath: "/tmp/a.wav",
             language: "auto",
             prompt: "SingAR",
-            translate: false
+            translate: false,
+            vadModelPath: "/tmp/silero.bin"
         )
         XCTAssertTrue(cliArgs.contains("-mc"))
-        XCTAssertTrue(cliArgs.contains("64"))
+        XCTAssertTrue(cliArgs.contains("0"))
+        XCTAssertFalse(cliArgs.contains("-nt"))
         XCTAssertFalse(cliArgs.contains("--no-fallback"))
+        XCTAssertTrue(cliArgs.contains("--vad"))
 
         let body = LocalWhisperServerManager.buildMultipartBody(
-            boundary: "B252",
+            boundary: "B260",
             wavData: Data("RIFF".utf8),
             language: "ru",
             prompt: "SingAR",
@@ -333,6 +345,10 @@ final class BugfixRegressionTests: XCTestCase {
         )
         let text = String(decoding: body, as: UTF8.self)
         XCTAssertTrue(text.contains("name=\"temperature_inc\"\r\n\r\n0.2\r\n"))
+        XCTAssertTrue(text.contains("name=\"no_timestamps\"\r\n\r\nfalse\r\n"))
+        XCTAssertTrue(text.contains("name=\"max_context\"\r\n\r\n0\r\n"))
+        XCTAssertTrue(text.contains("name=\"beam_size\"\r\n\r\n3\r\n"))
+        XCTAssertTrue(text.contains("name=\"no_speech_thold\"\r\n\r\n0.60\r\n"))
     }
 
     func testCollapseRepetitionLoopsPreservesNormalSpeechAndDropsDecoderLoops() {

@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-27
+
+> **Релиз 2.6.0**: полное устранение обрывов длинных диктовок и YouTube-галлюцинаций (удалён `-nt`, встроен **Silero VAD v6.2.0**, `-mc 0`, `beam_size = 3`, двуязычный промпт, обновлён `ggml 1.3.0`), двухуровневое локальное хранилище записей (**WAV** для 5 последних + фоновое сжатие **M4A/AAC** для более старых + автоудаление по лимиту), кнопка **«Перерасшифровать»** в меню-баре и новом окне Истории с прослушиванием, защита от потери текста при смене фокуса, фикс 3-канального микрофона (`ch=3`), `SingleInstanceGuard` и полная совместимость с **macOS 27.3.1 / Swift 6.4.4** (0 предупреждений, 249/249 тестов).
+
+### Added
+- **Двухуровневое хранилище аудиозаписей (`RecordingStore.swift`)**:
+  - Все диктовки сохраняются на диск (`~/Library/Application Support/SingAR/recordings/`, права `0600`) **до запуска Whisper** — аудио не теряется даже при пустом ответе, сбое, смене фокуса или отмене по `Esc` (≥ 2 с речи).
+  - Последние **5 записей** остаются несжатыми (`.wav`) для мгновенной перегенерации без потерь; более старые (6…50) сжимаются в фоне в **AAC `.m4a`** (~5–8× меньше) с прозрачным декодированием обратно в WAV при перерасшифровке; записи сверх лимита (50 файлов / 150 МБ) автоматически удаляются.
+- **Перегенерация записей (`RetranscriptionService.swift`, `MenuBarView.swift`, `HistoryWindow.swift`)**:
+  - В меню-баре добавлена карточка **«Последняя запись»** с кнопкой «↻ Перерасшифровать» и выбором пресета (*Текущие настройки*, *Другая модель Turbo ↔ Large v3*, *Принудительно RU (глубоко)*, *Принудительно EN (глубоко)*, *Без VAD (глубокий проход)*), а также быстрая кнопка перегенерации у недавних записей.
+  - Переработано окно **«История диктовки»**: поиск по тексту, бейджи статусов (`Вставлено` / `В буфере` / `Пусто` / `Отменено`) и формата (`WAV` / `M4A`), встроенное прослушивание (`▶`), копирование, перегенерация с выбором пресета, удаление записи с аудио и управление размером хранилища.
+- **Встроенный Silero VAD v6.2.0 (`ModelDownloadManager.swift`, `LocalWhisperServerManager.swift`, `ASREngine.swift`, `scripts/build_dmg.sh`)**:
+  - Умная нарезка длинных диктовок по реальным паузам речи (`-vmsd 25`, `-vp 150`), встроен в `SingAR.app/Contents/Resources/whisper/` с автопроверкой SHA-256 и индикатором статуса в Настройках.
+- **Защита от дублирования экземпляров (`SingleInstanceGuard.swift`, `AppDelegate.swift`)**: POSIX `flock` на `.singar.lock` не даёт двум разным бандлам `.app` запуститься одновременно и конфликтовать за хоткеи и логи.
+
+### Fixed
+- **Обрыв длинных диктовок («вставляются только 2 последних предложения») и галлюцинации (`LocalWhisperServerManager.swift`, `ASREngine.swift`, `CodeLexiconNormalizer.swift`)**:
+  - Убран флаг `-nt` (`no_timestamps=false`), выставлены `-mc 0`, `beam_size = 3`, `best_of = 3`, `no_speech_thold = 0.60`, добавлен двуязычный initial prompt для `auto`/`ru`.
+  - Обновлены встроенные библиотеки `ggml` до `1.3.0` и изолирован захардкоженный путь Homebrew в встроенной `libggml.1.dylib` (`scripts/build_dmg.sh`, очистка `GGML_BACKEND_PATH` в `LocalWhisperServerManager` / `ASREngine`) — полностью устраняет `SIGSEGV` Silero VAD из-за конфликта `libomp.dylib` на Mac с установленным Homebrew.
+  - В `CodeLexiconNormalizer` добавлена очистка `"Ссылка в описании"`, `"Подписывайтесь на канал"`, `"Ставьте лайки"`, снятие таймстемпов `whisper-cli` и ограничение жадного матчинга слова `"субтитры"` в середине предложения.
+- **Потеря расшифрованного текста при дрейфе фокуса (`DictationFocusTarget.swift`, `DictationController+FinalizePipeline.swift`)**:
+  - Добавлен fail-closed `canInsertInMultitasking(generation:)` (проверяет `PID`, `AX`, `!secureInput`, редактируемую роль, но терпим к смене заголовка окна/вкладки и геометрии).
+  - При невозможности вставки (закрытое окно / другое приложение) готовый текст больше не выбрасывается: он сохраняется в Историю со статусом `copiedNotInserted` и копируется в буфер обмена (`⌘V`), а для возврата фокуса используется опрос активации до 400 мс.
+- **Тишина на 3-канальном микрофоне MacBook Pro (`AudioRecorder.swift`)**: добавлен явный даунмикс активных ненулевых каналов (`extractMonoBuffer`) до `AVAudioConverter` + восстановление графа при `AVAudioEngineConfigurationChange` без потери накопленного буфера.
+- **Ложные замены слов командами (`AppSettings.swift`, `SettingsView.swift`)**: `voiceCommands` выключен по умолчанию (добавлен явный чекбокс в Настройках).
+- **Готовность к macOS 27.3.1 / Swift 6.4.4**: устранены все 28 предупреждений strict concurrency в `DictationController+FinalizePipeline.swift`, `DictationController+SessionLifecycle.swift` и `StatusBarController.swift`.
+
+### Changed
+- Версия повышена до `2.6.0` (`AppVersion.current`).
+
 ## [2.5.2] - 2026-12-06
 
 > **Патч-релиз 2.5.2**: настоящая 60 FPS плавная анимация полосок в HUD-таблетке (независимо от 9–10 Гц тиков микрофона CoreAudio), защита Whisper от зацикливания слов (`temperature_inc = 0.2`, `-mc 64`, детектор/сжатие повторов в `CodeLexiconNormalizer`) и устранение гонки старта `whisper-server` с прогревом.

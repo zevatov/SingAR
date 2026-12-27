@@ -1,6 +1,12 @@
 import AppKit
-import AVFoundation
+@preconcurrency import AVFoundation
 import ApplicationServices
+
+/// Immutable, post-stop snapshot of captured PCM buffers transferred across
+/// concurrency domains after `AudioRecorder.stop()` guarantees no further writes.
+struct DictationBufferSnapshot: @unchecked Sendable {
+    let buffers: [AVAudioPCMBuffer]
+}
 
 /// Orchestrates real-time live typing dictation:
 /// hotkey → live microphone capture → real-time keystroke typing into active app → instant release & high-precision Gemini 3.5 audio polish.

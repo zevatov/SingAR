@@ -1,25 +1,66 @@
 import AppKit
+import AVFoundation
+import SwiftUI
 
-/// Native macOS window displaying up to 50 recent dictation history entries.
-final class HistoryWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+/// Lightweight audio preview player for listening back to saved dictation recordings
+/// inside the History window (supports both uncompressed `.wav` and compressed `.m4a`).
+@MainActor
+final class AudioPreviewPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var playingEntryID: String?
+    private var player: AVAudioPlayer?
 
-    private var tableView: NSTableView!
-    private var entries: [DictationHistoryEntry] = []
-    private var dateFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .short
-        df.timeStyle = .medium
-        return df
-    }()
+    func toggle(entryID: String, fileName: String?) {
+        if playingEntryID == entryID {
+            stop()
+            return
+        }
+        stop()
+        guard let url = RecordingStore.shared.fileURL(for: fileName) else { return }
+        do {
+            let avPlayer = try AVAudioPlayer(contentsOf: url)
+            avPlayer.delegate = self
+            avPlayer.prepareToPlay()
+            if avPlayer.play() {
+                player = avPlayer
+                playingEntryID = entryID
+            }
+        } catch {
+            AppLogger.shared.logPipeline(
+                stage: "history_audio",
+                code: "playback_failed",
+                action: "ignore",
+                reason: AppLogger.sanitizedError(error)
+            )
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        playingEntryID = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            self?.stop()
+        }
+    }
+}
+
+/// Native macOS window displaying up to 50 recent dictation history entries
+/// with search, inline playback, copy, and Whisper re-transcription controls.
+final class HistoryWindow: NSWindowController {
+
+    private let previewPlayer = AudioPreviewPlayer()
 
     convenience init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered, defer: false
         )
         window.title = "История диктовки"
-        window.minSize = NSSize(width: 480, height: 300)
+        window.minSize = NSSize(width: 560, height: 380)
         window.isReleasedWhenClosed = false
         window.center()
         self.init(window: window)
@@ -30,145 +71,403 @@ final class HistoryWindow: NSWindowController, NSTableViewDataSource, NSTableVie
     private func setupUI() {
         guard let window = window, let contentView = window.contentView else { return }
 
-        // Header view
-        let headerLabel = NSTextField(labelWithString: "История последних записей (максимум 50):")
-        headerLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        headerLabel.textColor = .secondaryLabelColor
-        contentView.addSubview(headerLabel)
-
-        // ScrollView & TableView
-        let scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-
-        tableView = NSTableView()
-        tableView.usesAlternatingRowBackgroundColors = true
-        tableView.headerView = NSTableHeaderView()
-        tableView.rowHeight = 58
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-
-        // Column 1: Metadata (Time, Provider, Model, Latency)
-        let colMeta = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("MetaColumn"))
-        colMeta.title = "Детали"
-        colMeta.width = 170
-        colMeta.minWidth = 140
-        tableView.addTableColumn(colMeta)
-
-        // Column 2: Text
-        let colText = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("TextColumn"))
-        colText.title = "Распознанный текст"
-        colText.width = 410
-        colText.minWidth = 240
-        tableView.addTableColumn(colText)
-
-        tableView.dataSource = self
-        tableView.delegate = self
-        scrollView.documentView = tableView
-        contentView.addSubview(scrollView)
-
-        // Footer view / Close button
-        let closeButton = NSButton(title: "Закрыть", target: self, action: #selector(closeWindow))
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.bezelStyle = .rounded
-        closeButton.keyEquivalent = "\u{1b}" // ESC key
-        contentView.addSubview(closeButton)
+        let rootView = HistoryWindowView(
+            previewPlayer: previewPlayer,
+            onClose: { [weak self] in self?.closeWindow() }
+        )
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(hostingView)
 
         NSLayoutConstraint.activate([
-            headerLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            headerLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            headerLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-
-            scrollView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 12),
-            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            scrollView.bottomAnchor.constraint(equalTo: closeButton.topAnchor, constant: -12),
-
-            closeButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            closeButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-            closeButton.widthAnchor.constraint(equalToConstant: 90)
+            hostingView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
         ])
 
-        // Accessibility
         window.setAccessibilityLabel("Окно истории диктовки")
-        tableView.setAccessibilityLabel("Таблица историй распознавания")
-        closeButton.setAccessibilityLabel("Закрыть историю")
     }
 
     func show() {
-        reloadHistory()
+        DictationHistory.shared.reload()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func closeWindow() {
+        Task { @MainActor [previewPlayer] in
+            previewPlayer.stop()
+        }
         window?.performClose(nil)
     }
+}
 
-    private func reloadHistory() {
-        entries = DictationHistory.shared.entries().reversed() // Newest first
-        tableView.reloadData()
-    }
+// MARK: - SwiftUI History Content View
 
-    // MARK: - NSTableViewDataSource & Delegate
+private struct HistoryWindowView: View {
+    @ObservedObject private var history = DictationHistory.shared
+    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var retranscriber = RetranscriptionService.shared
+    @ObservedObject var previewPlayer: AudioPreviewPlayer
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        return entries.count
-    }
+    let onClose: () -> Void
 
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard row < entries.count else { return nil }
-        let entry = entries[row]
+    @State private var searchText = ""
+    @State private var copiedID: String?
+    @State private var expandedIDs: Set<String> = []
+    @State private var storageSummaryText = RecordingStore.shared.formattedStorageSummary()
 
-        if tableColumn?.identifier.rawValue == "MetaColumn" {
-            let container = NSView()
-            let timeLabel = NSTextField(labelWithString: dateFormatter.string(from: entry.timestamp))
-            timeLabel.translatesAutoresizingMaskIntoConstraints = false
-            timeLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
-            timeLabel.textColor = .labelColor
-            container.addSubview(timeLabel)
+    private static let dateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .short
+        df.timeStyle = .medium
+        return df
+    }()
 
-            let modelText = "\(entry.provider)/\(entry.model)"
-            let modelLabel = NSTextField(labelWithString: modelText)
-            modelLabel.translatesAutoresizingMaskIntoConstraints = false
-            modelLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
-            modelLabel.textColor = .secondaryLabelColor
-            container.addSubview(modelLabel)
-
-            let latencyLabel = NSTextField(labelWithString: "\(entry.latencyMs) мс")
-            latencyLabel.translatesAutoresizingMaskIntoConstraints = false
-            latencyLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-            latencyLabel.textColor = .systemBlue
-            container.addSubview(latencyLabel)
-
-            NSLayoutConstraint.activate([
-                timeLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-                timeLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
-
-                modelLabel.topAnchor.constraint(equalTo: timeLabel.bottomAnchor, constant: 2),
-                modelLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
-                modelLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
-
-                latencyLabel.topAnchor.constraint(equalTo: modelLabel.bottomAnchor, constant: 2),
-                latencyLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4)
-            ])
-
-            container.setAccessibilityElement(true)
-            container.setAccessibilityLabel("Запись от \(dateFormatter.string(from: entry.timestamp)), модель \(entry.provider), задержка \(entry.latencyMs) мс")
-            return container
-        } else {
-            let textField = NSTextField(wrappingLabelWithString: entry.text)
-            textField.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-            textField.textColor = .labelColor
-            textField.maximumNumberOfLines = 3
-            textField.cell?.lineBreakMode = .byTruncatingTail
-            textField.setAccessibilityElement(true)
-            textField.setAccessibilityLabel("Расшифрованный текст: \(entry.text)")
-            return textField
+    private var filteredEntries: [DictationHistoryEntry] {
+        let reversed = Array(history.items.reversed())
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return reversed }
+        return reversed.filter { entry in
+            entry.text.localizedCaseInsensitiveContains(query)
+                || entry.model.localizedCaseInsensitiveContains(query)
+                || entry.effectiveStatus.shortLabel.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top bar: Title + Search
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("История диктовки")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("Последние \(history.items.count) из \(DictationHistory.limit) • аудио: \(storageSummaryText)")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    TextField("Поиск по тексту…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .frame(width: 190)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.06))
+                .cornerRadius(7)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            if let banner = retranscriber.lastBannerMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: retranscriber.lastBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                    Text(banner)
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                }
+                .foregroundColor(retranscriber.lastBannerIsError ? .red : Color.brandGreen)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background((retranscriber.lastBannerIsError ? Color.red : Color.brandGreen).opacity(0.12))
+                .cornerRadius(6)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            Divider()
+
+            // Entries list
+            if filteredEntries.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "waveform.slash")
+                        .font(.system(size: 28))
+                        .foregroundColor(.secondary.opacity(0.5))
+                    Text(searchText.isEmpty ? "История пока пуста" : "Ничего не найдено")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredEntries) { entry in
+                            entryCard(entry)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+
+            Divider()
+
+            // Footer bar
+            HStack(spacing: 10) {
+                Button {
+                    let dir = RecordingStore.shared.directory
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(dir)
+                } label: {
+                    Label("Папка аудио", systemImage: "folder")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    previewPlayer.stop()
+                    history.clearAudioRecordingsOnly()
+                    refreshStorageSummary()
+                } label: {
+                    Label("Очистить аудио", systemImage: "waveform.badge.minus")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                Button("Закрыть") {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .onAppear {
+            history.reload()
+            refreshStorageSummary()
+        }
+        .onChange(of: history.items.count) { _, _ in
+            refreshStorageSummary()
+        }
+    }
+
+    // MARK: - Entry Card
+
+    private func entryCard(_ entry: DictationHistoryEntry) -> some View {
+        let hasAudio = RecordingStore.shared.hasAudio(fileName: entry.audioFileName)
+        let isCompressed = hasAudio && RecordingStore.shared.isCompressed(fileName: entry.audioFileName)
+        let isRetranscribing = retranscriber.activeEntryID == entry.id
+        let isPlaying = previewPlayer.playingEntryID == entry.id
+        let isExpanded = expandedIDs.contains(entry.id)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Metadata header
+            HStack(spacing: 6) {
+                Text(Self.dateFormatter.string(from: entry.timestamp))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.primary)
+
+                if let dur = entry.durationMs, dur > 0 {
+                    badge(text: formatDuration(dur), color: .secondary)
+                }
+
+                badge(text: shortModelName(entry.model), color: Color.brandAccent)
+
+                statusBadge(entry.effectiveStatus)
+
+                if hasAudio {
+                    badge(text: isCompressed ? "M4A" : "WAV", color: isCompressed ? .secondary : Color.brandGreen)
+                }
+
+                if let count = entry.retranscribedCount, count > 0 {
+                    badge(text: "↻ ×\(count)", color: Color.brandAccent)
+                }
+
+                Spacer()
+
+                if entry.latencyMs > 0 {
+                    Text("\(entry.latencyMs) мс")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            // Text body
+            if entry.text.isEmpty {
+                Text(hasAudio
+                     ? "Распознанный текст отсутствует — аудио сохранено, можно перегенерировать."
+                     : "Текст отсутствует.")
+                    .font(.system(size: 12))
+                    .italic()
+                    .foregroundColor(.secondary)
+            } else {
+                Text(entry.text)
+                    .font(.system(size: 12))
+                    .foregroundColor(.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(isExpanded ? nil : 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if entry.text.count > 260 {
+                    Button(isExpanded ? "Свернуть" : "Показать полностью (\(entry.text.count) симв.)") {
+                        if isExpanded {
+                            expandedIDs.remove(entry.id)
+                        } else {
+                            expandedIDs.insert(entry.id)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color.brandAccent)
+                }
+            }
+
+            // Actions row
+            HStack(spacing: 8) {
+                if hasAudio {
+                    Button {
+                        previewPlayer.toggle(entryID: entry.id, fileName: entry.audioFileName)
+                    } label: {
+                        Label(isPlaying ? "Стоп" : "Слушать", systemImage: isPlaying ? "stop.fill" : "play.fill")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        retranscriber.retranscribe(entryID: entry.id, preset: .standard, autoCopy: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isRetranscribing {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text(isRetranscribing ? "Расшифровка…" : "Перегенерировать")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.brandAccent)
+                    .controlSize(.small)
+                    .disabled(retranscriber.isBusy)
+
+                    Menu {
+                        ForEach(RetranscribePreset.allCases) { preset in
+                            let disabledAlt = (preset == .alternateModel && !retranscriber.canUseAlternateModel())
+                            Button(preset.title(currentFlavor: settings.whisperModelFlavor)) {
+                                retranscriber.retranscribe(entryID: entry.id, preset: preset, autoCopy: true)
+                            }
+                            .disabled(disabledAlt)
+                        }
+                    } label: {
+                        Text("Варианты")
+                            .font(.system(size: 11))
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(retranscriber.isBusy)
+                }
+
+                if !entry.text.isEmpty {
+                    Button {
+                        copyText(entry.text, id: entry.id)
+                    } label: {
+                        Label(copiedID == entry.id ? "Скопировано" : "Копировать",
+                              systemImage: copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Spacer()
+
+                Button {
+                    if isPlaying { previewPlayer.stop() }
+                    history.delete(id: entry.id)
+                    refreshStorageSummary()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Удалить запись и её аудиофайл")
+            }
+        }
+        .padding(12)
+        .background(Color.brandCard)
+        .cornerRadius(9)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(isRetranscribing ? Color.brandAccent : Color.brandBorder, lineWidth: 1)
+        )
+    }
+
+    private func badge(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(color.opacity(0.12))
+            .cornerRadius(4)
+    }
+
+    private func statusBadge(_ status: DictationEntryStatus) -> some View {
+        let color: Color = {
+            switch status {
+            case .inserted:          return Color.brandGreen
+            case .copiedNotInserted: return Color.brandAmber
+            case .emptyResult, .failed: return .red
+            case .cancelled:         return .secondary
+            }
+        }()
+        return badge(text: status.shortLabel, color: color)
+    }
+
+    private func copyText(_ text: String, id: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if copiedID == id {
+                copiedID = nil
+            }
+        }
+    }
+
+    private func refreshStorageSummary() {
+        storageSummaryText = RecordingStore.shared.formattedStorageSummary()
+    }
+
+    private func shortModelName(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "local/", with: "")
+    }
+
+    private func formatDuration(_ ms: Int) -> String {
+        let totalSec = max(1, ms / 1_000)
+        if totalSec < 60 { return "\(totalSec) с" }
+        return "\(totalSec / 60) мин \(totalSec % 60) с"
     }
 }
