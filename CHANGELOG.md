@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.6.1] - 2026-12-31
 
-> **Патч-релиз 2.6.1**: защита от осиротевших процессов `whisper-server` (`PPID == 1`), остающихся в памяти после force-quit, краша или замены `.app` при обновлении — PID/метаданные (`0600`) и верифицируемая через Darwin `libproc` очистка при старте (`SIGTERM` → `SIGKILL` через 1 с), 255/255 юнит-тестов.
+> **Патч-релиз 2.6.1**: защита от осиротевших процессов `whisper-server` (`PPID == 1`), остающихся в памяти после force-quit, краша или замены `.app` при обновлении — PID/метаданные (`0600`) и верифицируемая через Darwin `libproc` очистка при старте (`SIGTERM` → `SIGKILL` через 1 с), а также исправление двойного переоткрытия поповера меню-бара при повторном клике по иконке; 257/257 юнит-тестов.
 
 ### Fixed
 - **Утечка памяти от осиротевшего `whisper-server` после force-quit / краша / обновления `.app` (`LocalWhisperServerManager.swift`, `AppDelegate.swift`)**:
@@ -15,9 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Добавлен метод `cleanupOrphanedServerOnLaunch()`, вызываемый в `AppDelegate.applicationDidFinishLaunching` сразу после `SingleInstanceGuard.shared.acquire()`.
   - Перед отправкой сигналов процесс строго верифицируется через Darwin `libproc` (`proc_pidpath` + `proc_pidinfo` / `PROC_PIDTBSDINFO`): завершаются только живые процессы с именем исполняемого файла `whisper-server` и `PPID == 1` (`SIGTERM`, затем эскалация `SIGKILL` через 1 с при неответе) с подробным логированием в `AppLogger`; битые/устаревшие PID-файлы (мёртвый PID, переиспользованный другим приложением PID или неосиротевший `PPID != 1`) аккуратно удаляются без отправки сигналов.
   - Закрыта гонка отмены старта `launchAndWaitUntilHealthy` (при `Task.isCancelled` запущенный процесс гарантированно останавливается с удалением PID-файла).
+- **Повторный клик по иконке в меню-баре не закрывал, а переоткрывал поповер (`StatusBarController.swift`, `MenuBarView.swift`)**:
+  - Кнопка статус-бара переведена с `.leftMouseUp` на `.leftMouseDown` / `.rightMouseDown` (как у нативных иконок меню-бара macOS), поповер переведён на `behavior = .applicationDefined` с `NSPopoverDelegate`, `sizingOptions = .preferredContentSize` и `PopoverToggleGate`.
+  - Глобальный и локальный мониторы кликов игнорируют попадания в кнопку статус-бара (с точным расчётом `statusItemButtonFrame`), корректно закрывают поповер по клику снаружи, `Esc` и `⌘Tab`, и полностью очищаются при закрытии поповера без утечек.
 
 ### Changed
-- Добавлено 6 юнит-тестов в `Tests/SingARTests/WhisperIsolationTests.swift` (парсинг/валидация PID-записи, права `0600`, очистка stale/corrupt/recycled/non-orphan PID-файлов, `SIGTERM` + `SIGKILL` fallback и live-проверка Darwin `libproc`). Всего **255/255 тестов**.
+- Добавлено 8 юнит-тестов: 6 в `Tests/SingARTests/WhisperIsolationTests.swift` (PID-файл и очистка сирот `whisper-server`) и 2 в `Tests/SingARTests/BugfixRegressionTests.swift` (`PopoverToggleGate`). Всего **257/257 тестов**.
 - Версия повышена до `2.6.1` (`AppVersion.current`).
 
 ## [2.6.0] - 2026-12-27

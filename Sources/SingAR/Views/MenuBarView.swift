@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct MenuBarView: View {
+    var onClosePopover: (() -> Void)? = nil
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var history = DictationHistory.shared
     @ObservedObject private var retranscriber = RetranscriptionService.shared
@@ -260,7 +261,11 @@ struct MenuBarView: View {
 
                         Button {
                             DispatchQueue.main.async {
-                                NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
+                                if let onClosePopover {
+                                    onClosePopover()
+                                } else {
+                                    NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
+                                }
                                 WindowManager.shared.showHistory()
                             }
                         } label: {
@@ -314,7 +319,11 @@ struct MenuBarView: View {
 
                 Button {
                     DispatchQueue.main.async {
-                        NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
+                        if let onClosePopover {
+                            onClosePopover()
+                        } else {
+                            NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
+                        }
                         WindowManager.shared.showSettings()
                     }
                 } label: {

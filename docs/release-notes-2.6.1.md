@@ -1,8 +1,8 @@
-# SingAR 2.6.1 — Защита от осиротевших процессов `whisper-server`
+# SingAR 2.6.1 — Защита от осиротевших `whisper-server` и фикс поповера меню-бара
 
 **Дата:** 31 декабря 2026  
 **Версия:** `AppVersion.current` = 2.6.1  
-**Тесты:** `swift test` — 255/255 passed, 0 failures
+**Тесты:** `swift test` — 257/257 passed, 0 failures
 
 ---
 
@@ -16,5 +16,9 @@
      - Завершает процесс **только** если он жив, это действительно `whisper-server` и его `PPID == 1` (`SIGTERM`, затем `SIGKILL` через 1 с при неответе) с логированием в `AppLogger`.
      - Устаревшие/битые PID-файлы (мёртвый PID, PID, переиспользованный другим процессом, или `PPID != 1`) безопасно удаляются без отправки сигналов.
 
-2. **Тестовое покрытие (`WhisperIsolationTests`):**
-   - Добавлено 6 новых юнит-тестов на round-trip и валидацию PID-файла (`0600`), защиту `expectedPID`, очистку corrupt/stale/recycled/non-orphan PID-файлов, эскалацию `SIGTERM` → `SIGKILL` и smoke-проверку Darwin `libproc`.
+2. **Фикс закрытия меню-бара по повторному клику (`StatusBarController`, `MenuBarView`):**
+   - Устранена гонка между закрытием `NSPopover` на `.leftMouseDown` (`.transient` + global monitor) и повторным открытием на `.leftMouseUp` (`button.action`), из-за которой повторный клик по иконке в меню-баре пролагивал и переоткрывал меню.
+   - Кнопка статус-бара переведена на `.leftMouseDown` / `.rightMouseDown`, `NSPopover` — на `.applicationDefined` + `NSPopoverDelegate` + `sizingOptions = .preferredContentSize` + `PopoverToggleGate`, с чистым снятием мониторов и поддержкой закрытия по клику снаружи, `Esc` и `⌘Tab`.
+
+3. **Тестовое покрытие (`WhisperIsolationTests`, `BugfixRegressionTests`):**
+   - Добавлено 6 тестов на PID-файл и очистку осиротевших `whisper-server` и 2 теста на `PopoverToggleGate` (всего **257/257**).

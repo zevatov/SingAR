@@ -365,4 +365,41 @@ final class BugfixRegressionTests: XCTestCase {
         let shortTail = "привет мир"
         XCTAssertEqual(CodeLexiconNormalizer.collapseRepetitionLoops(shortTail), shortTail)
     }
+
+    // MARK: - StatusBar Popover Toggle Gate
+
+    func testPopoverToggleGateClosesOnSecondClickAndSuppressesExternalDismissRace() {
+        var gate = PopoverToggleGate(reopenSuppressInterval: 0.25)
+
+        // 1. Initial click when hidden opens popover.
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 10.0), .open)
+
+        // 2. Second click while shown closes popover, and immediate deliberate re-click opens again.
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: true, at: 11.0), .close)
+        gate.recordClose(source: .statusButtonToggle, at: 11.0)
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 11.05), .open)
+
+        // 3. External dismiss (e.g. click-outside monitor race) within 250ms suppresses accidental reopen.
+        gate.recordClose(source: .externalDismiss, at: 20.0)
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 20.08), .suppressReopen)
+        // Next deliberate click opens cleanly (suppression is one-shot).
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 20.15), .open)
+
+        // 4. External dismiss older than 250ms allows normal open.
+        gate.recordClose(source: .externalDismiss, at: 30.0)
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 30.30), .open)
+
+        // 5. Internal action close (e.g. opening Settings/History) never blocks next click.
+        gate.recordClose(source: .internalAction, at: 40.0)
+        XCTAssertEqual(gate.decisionOnStatusButtonClick(isCurrentlyShown: false, at: 40.05), .open)
+    }
+
+    func testPopoverToggleGateStatusButtonHitTest() {
+        let buttonFrame = NSRect(x: 1200, y: 950, width: 28, height: 22)
+        XCTAssertTrue(PopoverToggleGate.isPointInsideStatusButton(NSPoint(x: 1214, y: 960), buttonScreenFrame: buttonFrame))
+        // 2pt tolerance around button border avoids false external dismiss on edge clicks.
+        XCTAssertTrue(PopoverToggleGate.isPointInsideStatusButton(NSPoint(x: 1199, y: 960), buttonScreenFrame: buttonFrame))
+        XCTAssertFalse(PopoverToggleGate.isPointInsideStatusButton(NSPoint(x: 1100, y: 960), buttonScreenFrame: buttonFrame))
+        XCTAssertFalse(PopoverToggleGate.isPointInsideStatusButton(NSPoint(x: 1214, y: 960), buttonScreenFrame: nil))
+    }
 }

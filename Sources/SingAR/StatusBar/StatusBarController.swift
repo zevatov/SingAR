@@ -1,15 +1,74 @@
 import AppKit
 import SwiftUI
 
+/// Pure, unit-testable gate preventing the classic macOS NSStatusItem + NSPopover
+/// close-then-immediately-reopen race when an external dismiss races with the
+/// status bar button click.
+struct PopoverToggleGate: Sendable {
+    enum CloseSource: Equatable, Sendable {
+        case statusButtonToggle
+        case internalAction
+        case externalDismiss
+    }
+
+    enum ToggleDecision: Equatable, Sendable {
+        case open
+        case close
+        case suppressReopen
+    }
+
+    let reopenSuppressInterval: TimeInterval
+    private(set) var lastExternalCloseTime: TimeInterval?
+
+    init(reopenSuppressInterval: TimeInterval = 0.25) {
+        self.reopenSuppressInterval = reopenSuppressInterval
+    }
+
+    mutating func recordClose(source: CloseSource, at now: TimeInterval) {
+        switch source {
+        case .externalDismiss:
+            lastExternalCloseTime = now
+        case .statusButtonToggle, .internalAction:
+            lastExternalCloseTime = nil
+        }
+    }
+
+    mutating func decisionOnStatusButtonClick(isCurrentlyShown: Bool, at now: TimeInterval) -> ToggleDecision {
+        if isCurrentlyShown {
+            return .close
+        }
+        if let closedAt = lastExternalCloseTime {
+            lastExternalCloseTime = nil
+            let elapsed = now - closedAt
+            if elapsed >= 0 && elapsed < reopenSuppressInterval {
+                return .suppressReopen
+            }
+        }
+        return .open
+    }
+
+    static func isPointInsideStatusButton(
+        _ point: NSPoint,
+        buttonScreenFrame: NSRect?,
+        tolerance: CGFloat = 2.0
+    ) -> Bool {
+        guard let frame = buttonScreenFrame else { return false }
+        return frame.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+    }
+}
+
 /// Manages the NSStatusItem in the macOS menu bar.
 /// Renders a crisp white monochrome microphone icon and a dynamic status dot (🟢 Ready / 🟡 Permissions / 🔴 Paused).
-final class StatusBarController {
+final class StatusBarController: NSObject, NSPopoverDelegate {
 
     private let statusItem: NSStatusItem
     private let settings = AppSettings.shared
     private(set) var status: AppStatus = .idle
     private var popover: NSPopover?
-    private var eventMonitor: Any?
+    private var popoverToggleGate = PopoverToggleGate()
+    private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
+    private var appActivateObserver: NSObjectProtocol?
     private var themeObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
@@ -18,8 +77,9 @@ final class StatusBarController {
     var onOpenSettings: (() -> Void)?
     var onOpenOnboarding: (() -> Void)?
 
-    init() {
+    override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
         setupStatusItem()
         renderButton()
         setupPermissionsObserver()
@@ -38,16 +98,16 @@ final class StatusBarController {
         if let activeObserver {
             NotificationCenter.default.removeObserver(activeObserver)
         }
-        if let eventMonitor {
-            NSEvent.removeMonitor(eventMonitor)
-        }
+        removePopoverMonitors()
     }
 
     private func setupStatusItem() {
         guard let button = statusItem.button else { return }
         button.target = self
         button.action = #selector(statusItemClicked(_:))
-        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // Trigger on mouseDown like native macOS menu bar extras so click-outside monitors
+        // cannot dismiss the popover on mouseDown and cause mouseUp to reopen it.
+        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
     }
 
     private func setupPermissionsObserver() {
@@ -88,7 +148,7 @@ final class StatusBarController {
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp {
+        if event?.type == .rightMouseDown || event?.type == .rightMouseUp {
             toggleEnabled()
         } else {
             togglePopover(sender)
@@ -103,39 +163,141 @@ final class StatusBarController {
     }
 
     private func togglePopover(_ sender: NSStatusBarButton) {
-        if let popover, popover.isShown {
-            closePopover()
-        } else {
+        let now = ProcessInfo.processInfo.systemUptime
+        let isShown = popover?.isShown ?? false
+        switch popoverToggleGate.decisionOnStatusButtonClick(isCurrentlyShown: isShown, at: now) {
+        case .close:
+            closePopover(source: .statusButtonToggle)
+        case .open:
             showPopover(sender)
+        case .suppressReopen:
+            break
         }
     }
 
     private func showPopover(_ sender: NSStatusBarButton) {
+        if popover != nil {
+            closePopover(source: .internalAction)
+        }
         renderButton()
         DictationHistory.shared.reload()
+
+        let hosting = NSHostingController(
+            rootView: MenuBarView(onClosePopover: { [weak self] in
+                self?.closePopover(source: .internalAction)
+            })
+        )
+        hosting.sizingOptions = .preferredContentSize
+
         let pop = NSPopover()
-        pop.contentSize = NSSize(width: 310, height: 480)
-        pop.behavior = .transient
+        pop.delegate = self
+        pop.behavior = .applicationDefined
         pop.animates = true
-        pop.contentViewController = NSHostingController(rootView: MenuBarView())
+        pop.contentViewController = hosting
         self.popover = pop
 
         pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-        sender.window?.makeKey()
+        pop.contentViewController?.view.window?.makeKey()
 
-        // Global click-outside monitor
-        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.closePopover()
+        installPopoverMonitors()
+    }
+
+    private func closePopover(source: PopoverToggleGate.CloseSource) {
+        removePopoverMonitors()
+        guard let pop = popover else { return }
+        popover = nil
+        popoverToggleGate.recordClose(source: source, at: ProcessInfo.processInfo.systemUptime)
+        pop.delegate = nil
+        pop.performClose(nil)
+    }
+
+    private func installPopoverMonitors() {
+        removePopoverMonitors()
+
+        // Global click-outside monitor (clicks delivered to other apps or desktop).
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self else { return }
+            if PopoverToggleGate.isPointInsideStatusButton(
+                NSEvent.mouseLocation,
+                buttonScreenFrame: self.statusItemButtonFrame
+            ) {
+                return
+            }
+            self.closePopover(source: .externalDismiss)
+        }
+
+        // Local monitor for Escape key and clicks inside other SingAR windows (Settings/History/Onboarding).
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let pop = self.popover, pop.isShown else { return event }
+
+            if event.type == .keyDown {
+                if event.keyCode == 53 && RunLoop.current.currentMode != .eventTracking {
+                    self.closePopover(source: .externalDismiss)
+                    return nil
+                }
+                return event
+            }
+
+            if RunLoop.current.currentMode == .eventTracking {
+                return event
+            }
+            if PopoverToggleGate.isPointInsideStatusButton(
+                NSEvent.mouseLocation,
+                buttonScreenFrame: self.statusItemButtonFrame
+            ) {
+                return event
+            }
+
+            let popoverWindow = pop.contentViewController?.view.window
+            let clickedWindow = event.window
+            let isInsidePopoverOrStatus = (clickedWindow === popoverWindow)
+                || (clickedWindow?.parent === popoverWindow)
+                || (clickedWindow === self.statusItem.button?.window)
+                || ((clickedWindow?.level.rawValue ?? 0) >= NSWindow.Level.popUpMenu.rawValue)
+
+            if !isInsidePopoverOrStatus {
+                self.closePopover(source: .externalDismiss)
+            }
+            return event
+        }
+
+        // Dismiss popover when user switches to another app via keyboard (e.g., Cmd+Tab).
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, let pop = self.popover, pop.isShown else { return }
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.processIdentifier != myPID {
+                self.closePopover(source: .externalDismiss)
+            }
         }
     }
 
-    private func closePopover() {
-        popover?.performClose(nil)
-        popover = nil
-        if let eventMonitor {
-            NSEvent.removeMonitor(eventMonitor)
-            self.eventMonitor = nil
+    private func removePopoverMonitors() {
+        if let globalEventMonitor {
+            NSEvent.removeMonitor(globalEventMonitor)
+            self.globalEventMonitor = nil
         }
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+        if let appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+            self.appActivateObserver = nil
+        }
+    }
+
+    // MARK: NSPopoverDelegate
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        popover = nil
+        removePopoverMonitors()
+        popoverToggleGate.recordClose(source: .externalDismiss, at: ProcessInfo.processInfo.systemUptime)
     }
 
     // MARK: Status Updates
@@ -165,7 +327,8 @@ final class StatusBarController {
 
     var statusItemButtonFrame: NSRect? {
         guard let button = statusItem.button, let window = button.window else { return nil }
-        return window.convertToScreen(button.frame)
+        let frameInWindow = button.convert(button.bounds, to: nil)
+        return window.convertToScreen(frameInWindow)
     }
 
     // MARK: Combined Menu Bar Button Rendering (Microphone + Status Dot)
