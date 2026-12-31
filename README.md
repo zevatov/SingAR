@@ -9,7 +9,7 @@
 [![Metal GPU](https://img.shields.io/badge/Metal-GPU%20Accelerated-0078D7?style=for-the-badge&logo=apple)](https://developer.apple.com/metal/)
 [![Tests](https://img.shields.io/badge/Tests-Passing-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v2.6.0-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
+[![Release](https://img.shields.io/badge/Release-v2.6.1-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/SingAR/releases)
 [![Telegram](https://img.shields.io/badge/Telegram-Канал-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+fgfWiMVNgDdlMTYy)
 
 <br/>
@@ -18,7 +18,7 @@
 
 <br/>
 
-[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v260) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
+[ Скачать SingAR.dmg ](https://github.com/zevatov/SingAR/releases) • [ Возможности ](#-ключевые-возможности-v261) • [ Сравнение ASR ](#-сравнение-asr-движков) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Установка ](#-установка) • [ Экосистема ](#-экосистема-нативных-утилит-для-macos) • [ Telegram ](https://t.me/+fgfWiMVNgDdlMTYy)
 
 </div>
 
@@ -42,7 +42,7 @@ SingAR расшифровывает речь, автоматически нор�
 
 ---
 
-## ✨ Ключевые возможности v2.6.0
+## ✨ Ключевые возможности v2.6.1
 
 ### 1. Локальный Whisper на Metal GPU + Silero VAD v6.2.0 (100% Offline)
 Полная автономность и конфиденциальность на нейроядрах и графическом процессоре Apple Silicon (M1/M2/M3/M4) с тёплым локальным `whisper-server` (`< 1 с` на прогретой модели) и встроенным **Silero VAD v6.2.0**:

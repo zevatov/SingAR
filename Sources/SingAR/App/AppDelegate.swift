@@ -17,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Reclaim any orphaned whisper-server (PPID == 1) left behind by a force-quit, crash, or .app replacement.
+        if !AppLogger.isRunningTests {
+            LocalWhisperServerManager.shared.cleanupOrphanedServerOnLaunch()
+        }
+
         // Run as accessory app (menu-bar only, no Dock icon)
         NSApp.setActivationPolicy(.accessory)
 

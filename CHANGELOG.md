@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-31
+
+> **Патч-релиз 2.6.1**: защита от осиротевших процессов `whisper-server` (`PPID == 1`), остающихся в памяти после force-quit, краша или замены `.app` при обновлении — PID/метаданные (`0600`) и верифицируемая через Darwin `libproc` очистка при старте (`SIGTERM` → `SIGKILL` через 1 с), 255/255 юнит-тестов.
+
+### Fixed
+- **Утечка памяти от осиротевшего `whisper-server` после force-quit / краша / обновления `.app` (`LocalWhisperServerManager.swift`, `AppDelegate.swift`)**:
+  - При запуске `whisper-server` его PID, путь к бинарнику, порт, `parentPID`, время старта и маркер `singar-whisper-server` атомарно записываются в `~/Library/Application Support/SingAR/whisper-server.pid` (права `0600`) и удаляются при `stop(reason:)` или штатном/внезапном завершении процесса (`expectedPID`-проверка защищает от удаления файла нового экземпляра).
+  - Добавлен метод `cleanupOrphanedServerOnLaunch()`, вызываемый в `AppDelegate.applicationDidFinishLaunching` сразу после `SingleInstanceGuard.shared.acquire()`.
+  - Перед отправкой сигналов процесс строго верифицируется через Darwin `libproc` (`proc_pidpath` + `proc_pidinfo` / `PROC_PIDTBSDINFO`): завершаются только живые процессы с именем исполняемого файла `whisper-server` и `PPID == 1` (`SIGTERM`, затем эскалация `SIGKILL` через 1 с при неответе) с подробным логированием в `AppLogger`; битые/устаревшие PID-файлы (мёртвый PID, переиспользованный другим приложением PID или неосиротевший `PPID != 1`) аккуратно удаляются без отправки сигналов.
+  - Закрыта гонка отмены старта `launchAndWaitUntilHealthy` (при `Task.isCancelled` запущенный процесс гарантированно останавливается с удалением PID-файла).
+
+### Changed
+- Добавлено 6 юнит-тестов в `Tests/SingARTests/WhisperIsolationTests.swift` (парсинг/валидация PID-записи, права `0600`, очистка stale/corrupt/recycled/non-orphan PID-файлов, `SIGTERM` + `SIGKILL` fallback и live-проверка Darwin `libproc`). Всего **255/255 тестов**.
+- Версия повышена до `2.6.1` (`AppVersion.current`).
+
 ## [2.6.0] - 2026-12-27
 
 > **Релиз 2.6.0**: полное устранение обрывов длинных диктовок и YouTube-галлюцинаций (удалён `-nt`, встроен **Silero VAD v6.2.0**, `-mc 0`, `beam_size = 3`, двуязычный промпт, обновлён `ggml 1.3.0`), двухуровневое локальное хранилище записей (**WAV** для 5 последних + фоновое сжатие **M4A/AAC** для более старых + автоудаление по лимиту), кнопка **«Перерасшифровать»** в меню-баре и новом окне Истории с прослушиванием, защита от потери текста при смене фокуса, фикс 3-канального микрофона (`ch=3`), `SingleInstanceGuard` и полная совместимость с **macOS 27.3.1 / Swift 6.4.4** (0 предупреждений, 249/249 тестов).
